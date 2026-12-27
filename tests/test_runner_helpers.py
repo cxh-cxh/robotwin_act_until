@@ -8,6 +8,7 @@ from harness.runner import (
     format_matrix_table,
     parse_named_paths,
     run_cli,
+    run_episode,
 )
 
 
@@ -74,3 +75,30 @@ def test_run_cli_validate_ok_and_invalid(tmp_path):
     )
     assert run_cli(["validate", "--policy", str(good)]) == 0
     assert run_cli(["validate", "--policy", str(bad)]) == 1
+
+
+def test_vision_runner_refuses_ground_truth_oracle_monitor(tmp_path):
+    policy = tmp_path / "p.py"
+    policy.write_text(
+        "from harness.primitives import PolicyContext\n\n"
+        "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    monitor = tmp_path / "m.yaml"
+    monitor.write_text(
+        "name: oracle\nlatency_ms: 30\nsample_interval_ms: 30\ncameras: [head_camera]\nbackend: vlm\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="vision-only runner"):
+        run_episode(
+            task="place_empty_cup",
+            policy_path=str(policy),
+            monitor_path=str(monitor),
+            perceive_path=None,
+            seed=0,
+            exp_id="should_not_run",
+            runs_root=str(tmp_path / "runs"),
+            video=False,
+            verbose=False,
+        )

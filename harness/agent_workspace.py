@@ -1,7 +1,7 @@
 """Clean coding-agent workspace: task requirement + initial frame + generic API reference + blank skeleton.
 
 Nothing in the generated workspace exposes task-specific geometry, predicate vocabulary, strategy advice
-or reference solutions. Those live on the operator side only (harness internals / reference_policies/).
+or reference solutions. Those live on the operator side only (harness internals / legacy_gt/reference_policies/).
 """
 from __future__ import annotations
 
