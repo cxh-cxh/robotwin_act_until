@@ -97,7 +97,9 @@ def terminal_human_query(frames: dict, until_cond: str = "", abort_cond: Optiona
     screen = render_screen(frames, until_cond, abort_cond)
     old = termios.tcgetattr(fd)
     try:
-        tty.setraw(fd)
+        # cbreak (not raw): single-key reads without echo, but keeps output post-processing (ONLCR) so
+        # newlines return to column 0 and the ANSI frame lays out correctly.
+        tty.setcbreak(fd)
         sys.stdout.write("\x1b[?25l" + screen)
         sys.stdout.flush()
         while True:
