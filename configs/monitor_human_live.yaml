@@ -1,9 +1,11 @@
 name: monitor_human_live
-# Live keyboard-feedback variant of the degraded human monitor: 200 ms virtual latency, head camera only,
-# 250 ms sample interval (one keypress advances the sampled simulation by 250 ms; latency < interval so the
-# COMPLETE adjudication is delivered before the next prompt).
+# Live human-feedback variant of the degraded human monitor: 200 ms virtual latency, head camera only,
+# 250 ms sample interval. The monitor is NON-BLOCKING: at each sample the GUI waits up to human_timeout_ms
+# for a key/click and otherwise defaults to Continue (so the episode runs on its own).
+# human_timeout_ms=400 makes playback ~0.6x real time for comfortable human reaction.
 latency_ms: 200
 sample_interval_ms: 250
+human_timeout_ms: 400
 cameras: [head_camera]
 resolution: [320, 240]
 backend: human
