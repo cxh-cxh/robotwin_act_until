@@ -163,6 +163,16 @@ class RoboTwinDriver:
                 self.perturbation_log.append(
                     {"at_sim_time": p["at_sim_time"], "object": p["object"], "delta_xyz": p["delta_xyz"], "applied": ok}
                 )
+                if ok:
+                    # the actor moved: cached grasp/zone anchors are stale, re-perceive on next locate()
+                    cache = self.env.__dict__.get("_act_until_cache")
+                    if isinstance(cache, dict):
+                        cache.clear()
+                    self._anchors.clear()
+                    self.grasp_anchor = self._base_anchor(self.adapter.target_object)
+                    self.zone_anchor = self._base_anchor(self.adapter.target_zone)
+                    self._gt_state["grasp_anchor"] = self.grasp_anchor
+                    self._gt_state["zone_anchor"] = self.zone_anchor
 
     # ------------------------------------------------------------------ perception
 
