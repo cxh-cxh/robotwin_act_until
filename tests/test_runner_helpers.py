@@ -1,0 +1,76 @@
+import json
+
+import pytest
+
+from harness.primitives import PolicyValidationError
+from harness.runner import (
+    aggregate_cell,
+    format_matrix_table,
+    parse_named_paths,
+    run_cli,
+)
+
+
+def test_parse_named_paths_accepts_name_equals_path():
+    assert parse_named_paths(["fast=policies/a.py", "slow=C:/x/b.py"]) == {
+        "fast": "policies/a.py",
+        "slow": "C:/x/b.py",
+    }
+
+
+@pytest.mark.parametrize("bad", [["noequals"], ["=missing_name"], ["name="]])
+def test_parse_named_paths_rejects_malformed(bad):
+    with pytest.raises(ValueError):
+        parse_named_paths(bad)
+
+
+def test_aggregate_cell_counts_successes_and_errors():
+    episodes = [
+        {"seed": 0, "success": True, "error": None, "exp_id": "a__b__seed0", "out_dir": "runs/x/a"},
+        {"seed": 1, "success": False, "error": "RuntimeError: boom", "exp_id": "a__b__seed1", "out_dir": "runs/x/b"},
+        {"seed": 2, "success": False, "error": None, "exp_id": "a__b__seed2", "out_dir": "runs/x/c"},
+    ]
+    cell = aggregate_cell("fast", "dual", episodes)
+    assert cell["policy"] == "fast" and cell["monitor"] == "dual"
+    assert cell["n"] == 3
+    assert cell["successes"] == 1
+    assert cell["success_rate"] == pytest.approx(1 / 3)
+    assert cell["policy_errors"] == 1
+    assert cell["per_seed"] == {"0": True, "1": False, "2": False}
+
+
+def test_format_matrix_table_renders_grid_and_rates():
+    summary = {
+        "policies": ["fast", "slow"],
+        "monitors": ["dual", "head"],
+        "cells": {
+            "fast::dual": {"n": 2, "successes": 2, "success_rate": 1.0, "policy_errors": 0},
+            "fast::head": {"n": 2, "successes": 1, "success_rate": 0.5, "policy_errors": 0},
+            "slow::dual": {"n": 2, "successes": 1, "success_rate": 0.5, "policy_errors": 0},
+            "slow::head": {"n": 2, "successes": 0, "success_rate": 0.0, "policy_errors": 0},
+        },
+    }
+    table = format_matrix_table(summary)
+    lines = table.strip().splitlines()
+    assert "policy" in lines[0] and "dual" in lines[0] and "head" in lines[0]
+    assert any("fast" in ln and "100%" in ln and "50%" in ln for ln in lines[1:])
+    assert any("slow" in ln and "0%" in ln for ln in lines[1:])
+
+
+def test_run_cli_validate_ok_and_invalid(tmp_path):
+    good = tmp_path / "good.py"
+    good.write_text(
+        "from harness.primitives import PolicyContext\n\n"
+        "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    bad = tmp_path / "bad.py"
+    bad.write_text(
+        "import cv2\nfrom harness.primitives import PolicyContext\n\n"
+        "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    assert run_cli(["validate", "--policy", str(good)]) == 0
+    assert run_cli(["validate", "--policy", str(bad)]) == 1
