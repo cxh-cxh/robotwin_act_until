@@ -153,6 +153,20 @@ def test_seated_and_resting_predicates():
     assert truth_rest is False
 
 
+def test_abort_phrasings_with_over_and_been_are_not_misread_as_centered():
+    # regression: 'been' contains 'ee' and 'tipped over' contains 'over'; an abort_if phrased this way
+    # must evaluate as NOT tipped while the cup is still seated at its initial pose.
+    adapter, state = make_adapter_and_state()
+    ee_above = [GRASP.x, GRASP.y, GRASP.z + 0.10]
+    env = FakeEnv(INIT, ZONE, ee=ee_above, gval=1.0)
+    truth, score = adapter.evaluate(env, "right", "the cup has been tipped over or pushed away", state)
+    assert truth is False and score < 0
+    # and a centered condition still works with the word 'ee'
+    env = FakeEnv(INIT, ZONE, ee=[GRASP.x, GRASP.y, GRASP.z + 0.05], gval=1.0)
+    truth, score = adapter.evaluate(env, "right", "the ee is centered above the cup", state)
+    assert truth is True and score > 0
+
+
 def test_above_tipped_success_and_unknown_conditions():
     adapter, state = make_adapter_and_state()
     ee_above = [ZONE.x + 0.0405, ZONE.y, ZONE.z + 0.2036 + 0.1]

@@ -9,6 +9,7 @@ A task adapter supplies, per episode:
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Optional
 
 import numpy as np
@@ -57,6 +58,11 @@ _RESTING_WORDS = ("resting", "inside", "placed on", "sitting on", "on the coaste
 
 def _has_any(text: str, words: tuple[str, ...]) -> bool:
     return any(w in text for w in words)
+
+
+def _has_word(text: str, word: str) -> bool:
+    """Whole-word match for short abbreviations (e.g. 'ee' must not match 'been')."""
+    return re.search(r"(?<![a-z0-9_])" + re.escape(word) + r"(?![a-z0-9_])", text) is not None
 
 
 class TaskAdapter:
@@ -188,17 +194,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_open = (gval - 0.3) / 0.7
             score = min(s_xy, s_z, s_open)
             return bool(score > 0), float(score)
-        centered = _has_any(c, _CENTERED_WORDS) or (
-            _has_any(c, ("gripper", "fingers", "end effector", "ee"))
-            and _has_any(c, ("above", "over"))
-            and not _has_any(c, _ZONE_WORDS)
-        )
-        if centered:
-            d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
-            s_xy = (0.012 - d_xy) / 0.012
-            s_z = (float(ee[2]) - (anchor[2] + 0.02)) / 0.05
-            score = min(s_xy, s_z)
-            return bool(score > 0), float(score)
+        # negative / failure predicates first: 'tipped over' or 'knocked over' also contains 'over'
         if _has_any(c, _SLIPPED_WORDS):
             slipped = bool(state.get("was_lifted", False)) and not held_near
             return bool(slipped), (1.0 if slipped else -1.0)
@@ -209,6 +205,17 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             score = max(s_disp, s_fall)
             if held_near:
                 score = min(score, -1.0)
+            return bool(score > 0), float(score)
+        centered = _has_any(c, _CENTERED_WORDS) or (
+            (_has_any(c, ("gripper", "fingers", "end effector")) or _has_word(c, "ee"))
+            and _has_any(c, ("above", "over"))
+            and not _has_any(c, _ZONE_WORDS)
+        )
+        if centered:
+            d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
+            s_xy = (0.012 - d_xy) / 0.012
+            s_z = (float(ee[2]) - (anchor[2] + 0.02)) / 0.05
+            score = min(s_xy, s_z)
             return bool(score > 0), float(score)
         if _has_any(c, _LIFTED_WORDS):
             dz = float(cup_p[2] - init_p[2])

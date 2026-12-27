@@ -244,6 +244,15 @@ class HumanFeedbackWindow:
         elif not self._waiting:
             # latch a key/click that arrived between two monitor queries for the next query
             self._pending = status
+            try:
+                self.status_label.configure(
+                    text=f"latched: {status.value.upper()} (will apply to the next monitor query)",
+                    fg=_STATUS_COLORS.get(status, "#dddddd"),
+                )
+                self.root.update_idletasks()
+                self.root.update()
+            except Exception:
+                pass
 
     def _on_close(self) -> None:
         if self._waiting and self._decision is None:
@@ -358,6 +367,9 @@ class HumanFeedbackWindow:
                 text += f" (default — no input within {self.decision_timeout_s * 1000:.0f} ms)"
             if self.latency_ms:
                 text += f"; stops the robot after {self.latency_ms:.0f} ms virtual latency"
+            self.query_label.configure(text="between queries — wait for the next condition")
+            self.until_label.configure(text="—")
+            self.abort_label.configure(text="—")
             self.status_label.configure(text=text, fg=_STATUS_COLORS.get(status, "#dddddd"))
             self.root.update_idletasks()
             self.root.update()
@@ -413,7 +425,26 @@ class HumanFeedbackWindow:
         self._decision = None
         if not self.alive:
             return False
-        return decision is not MonitorStatus.ABORT
+        start_ok = decision is not MonitorStatus.ABORT
+        try:
+            self.query_label.configure(
+                text="episode started — wait for the next monitor query" if start_ok else "episode cancelled"
+            )
+            self.until_label.configure(text="—")
+            self.abort_label.configure(text="—")
+            self.status_label.configure(
+                text=(
+                    "STARTED — running; wait for the next monitor query"
+                    if start_ok
+                    else "CANCELLED — episode not started"
+                ),
+                fg="#33ff99" if start_ok else "#ff6b6b",
+            )
+            self.root.update_idletasks()
+            self.root.update()
+        except Exception:
+            pass
+        return start_ok
 
     def close(self) -> None:
         self.alive = False

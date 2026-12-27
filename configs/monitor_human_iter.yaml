@@ -1,0 +1,15 @@
+name: monitor_human_iter
+# Human-monitor config for the coding-agent program-iteration loop (one real test per round).
+# - The human sees RoboTwin's 3 live cameras in the merged GUI; all 3 are monitor-visible in the HUD.
+# - 200 ms virtual latency, 250 ms virtual sample interval.
+# - NON-BLOCKING: each query waits up to human_timeout_ms (wall clock) for a key/click, then defaults to Continue.
+latency_ms: 200
+sample_interval_ms: 250
+human_timeout_ms: 1000
+cameras: [head_camera, left_camera, right_camera]
+resolution: [320, 240]
+backend: human
+th_complete: 0.65
+th_abort: 0.65
+th_conf: 0.55
+noise_std: 0.6
