@@ -11,6 +11,7 @@ from .monitor_runtime import DelayedMonitorChannel
 from .schemas import (
     ActResult,
     Anchor3D,
+    CameraFrame,
     MonitorReading,
     MonitorStatus,
     MotionSpec,
@@ -27,20 +28,15 @@ class PolicyValidationError(ValueError):
 # --- AST gate -----------------------------------------------------------------------------
 
 FORBIDDEN_MODULE_ROOTS = {
-    # plan section 3.4: vision / ML / CV escape hatches
-    "cv2",
-    "PIL",
-    "Pillow",
-    "skimage",
+    # learned-model / heavy 3D runtimes: not needed for RGB-D vision policies and hard to sandbox
     "torch",
     "torchvision",
     "tensorflow",
     "keras",
     "onnxruntime",
     "open3d",
-    "scipy",
     "transformers",
-    # extra escape hatches: filesystem / network / process / dynamic import
+    # escape hatches: filesystem / network / process / dynamic import
     "os",
     "sys",
     "subprocess",
@@ -56,6 +52,8 @@ FORBIDDEN_MODULE_ROOTS = {
     "httpx",
     "urllib",
 }
+# Pure-vision libraries are allowed for RGB-D perception code inside policies:
+# e.g. cv2, PIL/Pillow, scipy, skimage, numpy, math.
 
 FORBIDDEN_CALLS = {
     "open",
@@ -198,8 +196,8 @@ class _NullRecorder:
         pass
 
 
-class PolicyContext:
-    """The complete API surface exposed to `policy_v{k}.py` (plan section 3.4)."""
+class _BasePolicyContext:
+    """Shared motion + monitor primitives over a driver-like backend."""
 
     def __init__(
         self,
@@ -213,10 +211,7 @@ class PolicyContext:
         self._recorder = recorder if recorder is not None else _NullRecorder()
         self._slow_factor = float(slow_factor)
 
-    # ---- coarse perception ----
-
-    def locate(self, obj_name: str) -> Anchor3D:
-        return self._driver.locate(obj_name)
+    # ---- robot proprioception ----
 
     def get_ee_pose(self) -> Pose3D:
         return self._driver.get_ee_pose()
@@ -568,3 +563,101 @@ class PolicyContext:
             },
         )
         return result
+
+
+class _VisionBackendFacade:
+    """Narrow gateway over RoboTwinDriver used by the vision-only PolicyContext.
+
+    Only camera capture, arm selection, robot proprioception and motion/hold/gripper calls are
+    forwarded. The driver, environment, adapter and ground-truth state are not reachable through this
+    object; closures keep the bound methods private.
+    """
+
+    def __init__(self, driver: Any):
+        self._capture_frame = driver.capture_frame
+        self._select_arm = driver.select_arm
+        self._get_arm = driver.get_arm
+        self._get_ee_pose = driver.get_ee_pose
+        self._plan_motion = driver.plan_motion
+        self._advance = driver.advance
+        self._brake = driver.brake
+        self._hold = driver.hold
+        self._set_gripper = driver.set_gripper
+        self._dt_sim = float(driver.dt_sim)
+        self._now_fn = lambda: float(driver.now)
+
+    @property
+    def dt_sim(self) -> float:
+        return self._dt_sim
+
+    @property
+    def now(self) -> float:
+        return self._now_fn()
+
+    def capture_frame(self, camera: str = "head_camera") -> CameraFrame:
+        return self._capture_frame(camera)
+
+    def select_arm(self, arm: str) -> None:
+        return self._select_arm(arm)
+
+    def get_arm(self) -> str:
+        return self._get_arm()
+
+    def get_ee_pose(self) -> Pose3D:
+        return self._get_ee_pose()
+
+    def plan_motion(self, *args: Any, **kwargs: Any) -> Any:
+        return self._plan_motion(*args, **kwargs)
+
+    def advance(self, *args: Any, **kwargs: Any) -> Any:
+        return self._advance(*args, **kwargs)
+
+    def brake(self, *args: Any, **kwargs: Any) -> Any:
+        return self._brake(*args, **kwargs)
+
+    def hold(self, *args: Any, **kwargs: Any) -> Any:
+        return self._hold(*args, **kwargs)
+
+    def set_gripper(self, *args: Any, **kwargs: Any) -> Any:
+        return self._set_gripper(*args, **kwargs)
+
+
+class PolicyContext(_BasePolicyContext):
+    """Vision-only API surface exposed to agent-authored `policy_v{k}.py` programs.
+
+    Perception is RGB-D cameras + camera calibration only; there is intentionally no locate() / object
+    pose / functional-point / grasp-pose helper on this class.
+    """
+
+    def __init__(
+        self,
+        driver: Any,
+        channel: DelayedMonitorChannel,
+        recorder: Any = None,
+        slow_factor: float = 0.25,
+    ):
+        super().__init__(_VisionBackendFacade(driver), channel, recorder, slow_factor)
+
+    def get_camera_frame(self, camera: str = "head_camera") -> CameraFrame:
+        """Capture a fresh RGB-D observation + camera calibration from `camera` at the current time."""
+        return self._driver.capture_frame(camera)
+
+    def select_arm(self, arm: str) -> None:
+        """Select the active arm ('left' or 'right'); call before get_ee_pose()/motion primitives."""
+        if arm not in ("left", "right"):
+            raise ValueError(f"arm must be 'left' or 'right', got {arm!r}")
+        self._driver.select_arm(arm)
+
+    def get_arm(self) -> str:
+        """Return the currently selected arm."""
+        return self._driver.get_arm()
+
+
+class LegacyGTContext(_BasePolicyContext):
+    """Legacy operator-only context that still exposes simulator-truth locate().
+
+    Kept solely for legacy unit tests. The runner and agent workspace never instantiate this class.
+    """
+
+    def locate(self, obj_name: str) -> Anchor3D:
+        return self._driver.locate(obj_name)

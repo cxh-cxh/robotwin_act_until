@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
+# Human-monitored pure-vision iteration launcher (round 1 by default).
+# usage: bash demos/run_human_demo.sh [round] [seed] [exp_id]
 set -e
-source ~/miniconda3/etc/profile.d/conda.sh
-conda activate RoboTwin
-cd /home/agilex/robotwin_act_until
-export DISPLAY=:0 ROBOTWIN_VIEWER=0
-exec python -m harness.runner run --task place_empty_cup \
-  --policy demos/human_act_until_policy.py \
-  --monitor configs/monitor_human_live.yaml \
-  --perceive configs/perceive_nominal.yaml \
-  --seed 0 --exp-id human_demo --human-ready-gate
+HERE="$(cd "$(dirname "$0")" && pwd)"
+exec bash "$HERE/run_iteration.sh" "${1:-1}" "${2:-${1:-1}}" "${3:-}"

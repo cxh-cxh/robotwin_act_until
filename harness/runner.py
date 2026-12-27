@@ -152,6 +152,12 @@ def run_episode(
     monitor_cfg = MonitorConfig.from_yaml(monitor_path)
     if backend_override:
         monitor_cfg = replace(monitor_cfg, backend=backend_override)
+    backend_name = str(monitor_cfg.backend or "vlm").lower()
+    if backend_name != "human":
+        raise ValueError(
+            "vision-only runner requires a real visual/human monitor (backend: human); "
+            "ground-truth oracle monitor backends are disabled so the policy cannot read simulator state"
+        )
     perceive_cfg = load_yaml(perceive_path) if perceive_path else {}
 
     adapter = get_adapter(task)
@@ -171,12 +177,12 @@ def run_episode(
         "perceive_config_path": _display_path(perceive_path) if perceive_path else None,
         "robotwin_seed": 100000 * (1 + int(seed)),
         "task_config": task_config,
+        "perception": "rgbd_vision_only",
         "created_at": datetime.now().isoformat(timespec="seconds"),
     }
     robotwin_seed = 100000 * (1 + int(seed))
     if verbose:
-        print(f"[runner] setup {task} seed={seed} (robotwin_seed={robotwin_seed}) arm=auto ...")
-    backend_name = str(monitor_cfg.backend or "vlm").lower()
+        print(f"[runner] setup {task} seed={seed} (robotwin_seed={robotwin_seed}) perception=rgbd_vision arm=policy-selected ...")
     gui = None
     prev_camera_monitor = os.environ.get("ROBOTWIN_CAMERA_MONITOR")
     if backend_name == "human":
@@ -190,8 +196,7 @@ def run_episode(
                 os.environ.pop("ROBOTWIN_CAMERA_MONITOR", None)
             else:
                 os.environ["ROBOTWIN_CAMERA_MONITOR"] = prev_camera_monitor
-    driver = RoboTwinDriver(env, adapter, perceive_cfg=perceive_cfg, seed=seed)
-    meta["arm"] = driver.arm
+    driver = RoboTwinDriver(env, adapter, perceive_cfg=perceive_cfg, seed=seed, vision_only=True)
     recorder = TelemetryRecorder(str(out_dir), meta=meta, monitor_cfg=monitor_cfg, video=video)
     if backend_name == "human":
         from .gui_monitor import HumanFeedbackWindow
@@ -233,13 +238,17 @@ def run_episode(
             if gui is not None:
                 gui.close()
             raise
+    final_ee = None
+    if driver.arm is not None:
+        final_ee = driver.get_ee_pose().to_list()
     extra = {
         "episode_status": "ok" if error is None else "policy_error",
         "error": error,
+        "arm": driver.arm,
         "episode_time_s": round(float(driver.now), 4),
         "task_success": bool(success),
         "perturbation_log": driver.perturbation_log,
-        "final_ee_pose": driver.get_ee_pose().to_list(),
+        "final_ee_pose": final_ee,
     }
     recorder.finish(success=success, extra=extra)
     driver.close()
@@ -251,6 +260,7 @@ def run_episode(
         "policy": meta["policy_version"],
         "monitor": monitor_cfg.name,
         "seed": seed,
+        "arm": driver.arm,
         "success": bool(success),
         "error": error,
         "out_dir": str(out_dir),

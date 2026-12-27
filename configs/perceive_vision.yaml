@@ -1,0 +1,4 @@
+name: perceive_vision
+# Pure-vision runs: the policy perceives objects from RGB-D camera frames only. Synthetic locate bias/noise
+# are not used (there is no locate() path); no scripted object relocation by default.
+perturbations: []

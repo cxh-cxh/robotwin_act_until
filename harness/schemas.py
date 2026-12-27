@@ -98,6 +98,47 @@ class Pose3D:
         return cls(x, y, z, roll, pitch, yaw, quat=(qw, qx, qy, qz))
 
 
+@dataclass(frozen=True)
+class CameraFrame:
+    """One RGB-D camera observation + calibration, captured at the current simulation time.
+
+    Only sensor data (rendered RGB/depth + camera calibration/pose) is exposed; no simulator object
+    poses, names, functional points or segmentation labels are included.
+    """
+
+    camera: str
+    rgb: Any  # (H, W, 3) uint8
+    depth_m: Any  # (H, W) float32, metres along the optical axis; 0 where invalid
+    intrinsic: Any  # (3, 3) float64 OpenCV pinhole matrix [[fx, 0, cx], [0, fy, cy], [0, 0, 1]]
+    extrinsic_cv: Any  # (4, 4) float64 OpenCV world->camera extrinsic (as reported by the camera)
+    cam2world_gl: Any  # (4, 4) float64 OpenGL camera->world model matrix (as reported by the camera)
+    world_points: Any  # (H, W, 3) float32 world-frame point map derived from RGB-D + calibration; 0 where invalid
+
+    @property
+    def width(self) -> int:
+        return int(self.rgb.shape[1])
+
+    @property
+    def height(self) -> int:
+        return int(self.rgb.shape[0])
+
+    @property
+    def fx(self) -> float:
+        return float(self.intrinsic[0, 0])
+
+    @property
+    def fy(self) -> float:
+        return float(self.intrinsic[1, 1])
+
+    @property
+    def cx(self) -> float:
+        return float(self.intrinsic[0, 2])
+
+    @property
+    def cy(self) -> float:
+        return float(self.intrinsic[1, 2])
+
+
 @dataclass
 class Anchor3D:
     x: float

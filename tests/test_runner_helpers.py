@@ -67,7 +67,7 @@ def test_run_cli_validate_ok_and_invalid(tmp_path):
     )
     bad = tmp_path / "bad.py"
     bad.write_text(
-        "import cv2\nfrom harness.primitives import PolicyContext\n\n"
+        "import torch\nfrom harness.primitives import PolicyContext\n\n"
         "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
         "    pass\n",
         encoding="utf-8",

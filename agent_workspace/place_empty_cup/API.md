@@ -16,26 +16,49 @@ def run_policy(ctx: PolicyContext, task_info: dict) -> None:
 
 ## Static gate (the runner validates your file before executing it)
 
-- Forbidden imports: `cv2`, `PIL`/`Pillow`, `skimage`, `torch`, `torchvision`, `tensorflow`, `keras`,
-  `onnxruntime`, `open3d`, `scipy`, `transformers`, `os`, `sys`, `subprocess`, `socket`, `pathlib`,
-  `shutil`, `glob`, `io`, `importlib`, `pickle`, `ctypes`, `requests`, `httpx`, `urllib`
+- Forbidden imports: `torch`, `torchvision`, `tensorflow`, `keras`, `onnxruntime`, `open3d`,
+  `transformers`, `os`, `sys`, `subprocess`, `socket`, `pathlib`, `shutil`, `glob`, `io`,
+  `importlib`, `pickle`, `ctypes`, `requests`, `httpx`, `urllib`
 - Forbidden calls: `open`, `eval`, `exec`, `compile`, `__import__`, `input`, `breakpoint`, `getattr`,
   `setattr`, `delattr`, `hasattr`, `globals`, `locals`, `vars`
 - Attribute names starting with `_` are forbidden (no private access)
 - The module must define a top-level `run_policy` with exactly two positional parameters
-- Allowed imports include `math`, `numpy`, `harness.primitives`, `harness.schemas`
+- Allowed imports include `math`, `numpy`, pure-vision libraries such as `cv2`, `PIL`/`Pillow`,
+  `scipy`, `skimage`, plus `harness.primitives` and `harness.schemas`
+
+## Vision-only perception
+
+There is no simulator-state access from the policy: no simulator-side object state, grasp poses,
+functional points, segmentation labels or object-locator helper exist. All scene information must
+come from RGB-D camera observations and robot proprioception.
+
+- `get_camera_frame(camera: str = "head_camera") -> CameraFrame`
+  Captures a fresh RGB-D observation and camera calibration at the current simulation time (does not
+  advance the simulation). Available cameras: `"head_camera"`, `"left_camera"`, `"right_camera"`;
+  the alias `"wrist"` selects the wrist camera of the arm chosen with `select_arm()`.
+  `CameraFrame` fields:
+
+  - `camera: str`
+  - `rgb: np.ndarray` — `(H, W, 3)` uint8 RGB image
+  - `depth_m: np.ndarray` — `(H, W)` float32 depth along the optical axis in metres; `0` where invalid
+  - `intrinsic: np.ndarray` — `(3, 3)` float64 OpenCV pinhole matrix `[[fx, 0, cx], [0, fy, cy], [0, 0, 1]]`
+  - `extrinsic_cv: np.ndarray` — `(4, 4)` float64 OpenCV world-to-camera extrinsic as reported by the camera
+  - `cam2world_gl: np.ndarray` — `(4, 4)` float64 OpenGL camera-to-world model matrix as reported by the camera
+  - `world_points: np.ndarray` — `(H, W, 3)` float32 world-frame point map derived from the depth image and
+    camera calibration; `(0, 0, 0)` where depth is invalid
+  - convenience properties `width`, `height`, `fx`, `fy`, `cx`, `cy`
+
+  The policy is free to use `world_points` directly or back-project `depth_m` with `intrinsic` and the
+  camera pose. Camera frames are rendered from the simulator's camera sensors only.
+- `select_arm(arm: str) -> None`
+  Select the active arm (`"left"` or `"right"`). Must be called once before `get_ee_pose()` or any motion
+  primitive; the choice is locked for the episode.
+- `get_arm() -> str`
+  Return the currently selected arm.
+- `get_ee_pose() -> Pose3D`
+  Current end-effector pose of the selected arm (robot proprioception).
 
 ## `PolicyContext`
-
-### Perception
-
-- `locate(obj_name: str) -> Anchor3D`
-  Coarse 3D anchor provided by the experiment's perception source for the named object. Its position may
-  carry the perception error configured for the experiment. `Anchor3D` fields: `x, y, z, label, yaw, quat`;
-  `to_pose(z_offset: float = 0.0) -> Pose3D` returns a `Pose3D` at the anchor position shifted by `z_offset`
-  (the anchor's suggested orientation is kept when present).
-- `get_ee_pose() -> Pose3D`
-  Current end-effector pose.
 
 ### Blocking motion primitives (no monitor involved)
 
@@ -70,7 +93,7 @@ def run_policy(ctx: PolicyContext, task_info: dict) -> None:
 ## Data types
 
 - `Pose3D(x, y, z, roll=0.0, pitch=0.0, yaw=0.0, quat=None)`; `to_list() -> [x, y, z, qw, qx, qy, qz]`
-- `Anchor3D(x, y, z, label="", yaw=0.0, quat=None)`; `to_pose(z_offset=0.0) -> Pose3D`
+  (use `quat=` to preserve an existing end-effector orientation exactly)
 - `MonitorStatus`: `CONTINUE`, `COMPLETE`, `ABORT`, `UNKNOWN`
 - `MonitorReading`: `phase_id, condition, sample_time_s, deliver_time_s, status, prob, abort_prob, raw_output`
   - `status` is the monitor adjudication: `complete` / `abort` stop `act_until`; `unknown` means the monitor

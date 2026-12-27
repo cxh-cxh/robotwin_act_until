@@ -567,6 +567,6 @@ class TelemetryRecorder:
 - [ ] ③ 动力学与带宽重构（fast_then_slow / 局部减速 / 物理漏斗 / 提前量）
 - [ ] ④ 等价条件与阶段重构（换视觉信噪比更高的代理谓词 / 拆短里程碑）
 
-## 反馈画像更新（写入 policies/{task}/feedback_profile.md）
+## 反馈画像更新（写入 agent_workspace/{task}/feedback_profile.md）
 - 该 monitor 的实测延迟 / 遮挡规律 / 高-低信噪比条件:
 """

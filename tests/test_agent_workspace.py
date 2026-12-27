@@ -44,18 +44,25 @@ def test_skeleton_is_blank_valid_policy_without_strategy(tmp_path):
     assert callable(module.run_policy)
     src = path.read_text(encoding="utf-8")
     assert "pass" in src
+    assert "ctx.get_camera_frame(" in src and "ctx.select_arm(" in src
     # no empirical strategy/hint leakage in the skeleton
-    for banned in ("0.0405", "0.2036", "fast_then_slow", "micro_lift", "fast_then", "retry"):
+    for banned in ("0.0405", "0.2036", "fast_then_slow", "micro_lift", "fast_then", "retry", "locate("):
         assert banned not in src
 
 
 def test_api_reference_is_generic_and_leaks_no_task_hints():
     lower = API_MD.lower()
-    # required generic interface content
-    for token in ("locate(", "get_ee_pose(", "move_to(", "move_relative(", "set_gripper(", "act_until(",
-                  "check(", "require(", "nudge_until(", "run_policy", "MonitorReading", "ActResult",
-                  "fast_then_slow", "task_info", "telemetry.json", "video_hud.mp4"):
+    # required generic vision-only interface content
+    for token in ("get_camera_frame(", "select_arm(", "get_arm(", "get_ee_pose(", "CameraFrame",
+                  "depth_m", "world_points", "intrinsic", "extrinsic_cv", "move_to(", "move_relative(",
+                  "set_gripper(", "act_until(", "check(", "require(", "nudge_until(", "run_policy",
+                  "MonitorReading", "ActResult", "fast_then_slow", "task_info", "telemetry.json",
+                  "video_hud.mp4"):
         assert token.lower() in lower, token
+    # ground-truth simulator helpers must not be advertised to the coding agent
+    for forbidden in ("locate(", "choose_grasp_pose", "get_functional_point", "env.cup", "env.coaster",
+                      "actor pose", "object pose"):
+        assert forbidden.lower() not in lower, forbidden
     # no task-specific objects, predicate vocabulary, geometry offsets or strategy advice
     for word in ("cup", "mug", "coaster", "plate", "skillet", "bread", "bottle", "dustbin", "straddle",
                  "seated", "resting", "tipped", "slipped", "object_offset", "object_grasp_offset",

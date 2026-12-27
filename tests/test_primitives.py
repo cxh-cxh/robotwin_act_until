@@ -6,6 +6,7 @@ import pytest
 
 from harness.monitor_runtime import DelayedMonitorChannel, MonitorConfig
 from harness.primitives import (
+    LegacyGTContext,
     PolicyContext,
     PolicyValidationError,
     load_policy,
@@ -15,6 +16,7 @@ from harness.schemas import (
     ActResult,
     Anchor3D,
     BrakeOutcome,
+    CameraFrame,
     MonitorReading,
     MonitorStatus,
     MoveToward,
@@ -63,6 +65,23 @@ class FakeDriver:
 
     def locate(self, name):
         return self.objects[name]
+
+    def select_arm(self, arm):
+        self.selected_arm = arm
+
+    def get_arm(self):
+        return getattr(self, "selected_arm", "right")
+
+    def capture_frame(self, camera="head_camera"):
+        return CameraFrame(
+            camera=camera,
+            rgb=np.zeros((4, 4, 3), dtype=np.uint8),
+            depth_m=np.zeros((4, 4), dtype=np.float32),
+            intrinsic=np.eye(3, dtype=np.float64),
+            extrinsic_cv=np.eye(4, dtype=np.float64),
+            cam2world_gl=np.eye(4, dtype=np.float64),
+            world_points=np.zeros((4, 4, 3), dtype=np.float32),
+        )
 
     def plan_motion(self, motion, speed, profile, slow_factor=0.25):
         direction, total = resolve_motion(motion, self._ee)
@@ -220,17 +239,16 @@ def make_ctx(script, latency_ms=60, sample_interval_ms=20, th_complete=0.65, th_
     backend = ScriptedBackend(script)
     channel = DelayedMonitorChannel(backend, cfg)
     recorder = SpyRecorder()
-    ctx = PolicyContext(driver, channel, recorder)
+    ctx = LegacyGTContext(driver, channel, recorder)
     return ctx, driver, backend, recorder
 
 
 # --------------------------------------------------------------------------- AST gate
 
 FORBIDDEN_SOURCES = [
-    "import cv2\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
-    "from PIL import Image\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
     "import torch\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
-    "from scipy.ndimage import gaussian_filter\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
+    "import tensorflow\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
+    "from transformers import AutoModel\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
     "import os\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
     "from harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    ctx._driver.move()\n",
     "from harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    x = ctx.__class__\n",
@@ -238,6 +256,21 @@ FORBIDDEN_SOURCES = [
     "from harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    eval('1+1')\n",
     "from harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    getattr(ctx, '_driver')\n",
 ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import cv2\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
+        "from PIL import Image\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
+        "from scipy import ndimage\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
+        "import skimage\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
+    ],
+)
+def test_ast_gate_allows_pure_vision_libraries(tmp_path, source):
+    path = tmp_path / "vision_policy.py"
+    path.write_text(source, encoding="utf-8")
+    validate_policy_source(str(path))
 
 
 @pytest.mark.parametrize("source", FORBIDDEN_SOURCES)
@@ -270,8 +303,9 @@ def test_ast_gate_accepts_well_formed_policy_with_helpers(tmp_path):
         "def _helper(a, b):\n"
         "    return math.sqrt(a * a + b * b)\n\n"
         "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
-        "    anchor = ctx.locate('cup')\n"
-        "    ctx.move_to(anchor.to_pose(z_offset=0.1), speed=0.2, phase_name='above')\n"
+        "    frame = ctx.get_camera_frame('head_camera')\n"
+        "    ctx.select_arm('right')\n"
+        "    ctx.move_relative(dx=0.02, speed=0.2, phase_name='side')\n"
     )
     path = tmp_path / "ok.py"
     path.write_text(source, encoding="utf-8")
@@ -435,7 +469,7 @@ def test_nudge_until_converges_along_x_with_scalar_probability():
     cfg = MonitorConfig(name="t", latency_ms=40, sample_interval_ms=20, cameras=["head"], resolution=(16, 12), th_complete=0.65, th_conf=0.55)
     channel = DelayedMonitorChannel(PositionBackend(driver, target), cfg)
     recorder = SpyRecorder()
-    ctx = PolicyContext(driver, channel, recorder)
+    ctx = LegacyGTContext(driver, channel, recorder)
     result = ctx.nudge_until("gripper centered directly above cup", step_m=0.015, max_steps=8, phase_name="align")
     assert result.stopped_by == "complete"
     assert math.hypot(driver.get_ee_pose().x - target[0], driver.get_ee_pose().y - target[1]) < 0.016
@@ -449,8 +483,25 @@ def test_nudge_until_reverts_wrong_direction_and_moves_along_y():
     target = (0.0, 0.0)
     cfg = MonitorConfig(name="t", latency_ms=40, sample_interval_ms=20, cameras=["head"], resolution=(16, 12), th_complete=0.65, th_conf=0.55)
     channel = DelayedMonitorChannel(PositionBackend(driver, target), cfg)
-    ctx = PolicyContext(driver, channel, SpyRecorder())
+    ctx = LegacyGTContext(driver, channel, SpyRecorder())
     result = ctx.nudge_until("gripper centered directly above cup", step_m=0.015, max_steps=8)
     assert result.stopped_by == "complete"
     assert math.hypot(driver.get_ee_pose().x - target[0], driver.get_ee_pose().y - target[1]) < 0.016
     assert result.oscillation_count >= 0
+
+
+def test_vision_policy_context_exposes_rgbd_and_arm_but_no_ground_truth():
+    driver = FakeDriver()
+    cfg = MonitorConfig(name="t", latency_ms=40, sample_interval_ms=20, cameras=["head"], resolution=(16, 12))
+    ctx = PolicyContext(driver, DelayedMonitorChannel(ScriptedBackend([(MonitorStatus.CONTINUE, 0.1, 0.0)]), cfg), SpyRecorder())
+    assert not hasattr(ctx, "locate")
+    # the policy-facing backend facade must not carry env/adapter/GT locate paths
+    for leaked in ("env", "adapter", "locate", "objects", "evaluate_condition", "task_success", "_gt_state"):
+        assert not hasattr(ctx._driver, leaked), leaked
+    frame = ctx.get_camera_frame("head_camera")
+    assert isinstance(frame, CameraFrame)
+    assert frame.camera == "head_camera" and frame.width == 4 and frame.height == 4
+    ctx.select_arm("left")
+    assert ctx.get_arm() == "left" and driver.selected_arm == "left"
+    with pytest.raises(ValueError):
+        ctx.select_arm("both")
