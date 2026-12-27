@@ -173,7 +173,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             return bool(score > 0), float(score)
         if "lifted" in c or "holding" in c:
             dz = float(cup_p[2] - init_p[2])
-            score = (dz - 0.03) / 0.03
+            score = (dz - 0.02) / 0.02
             if not held_near:
                 score = min(score, -0.5)
             if score > 0:
