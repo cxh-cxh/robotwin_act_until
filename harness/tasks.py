@@ -78,7 +78,9 @@ class TaskAdapter:
             "target_object": self.target_object,
             "target_zone": self.target_zone,
             "table_z": float(obj0[2]),
+            # EE grasp TCP anchor offset relative to the object's functional-point centre
             "object_grasp_offset_z": float(grasp.z - obj0[2]),
+            "object_offset_xy": [float(grasp.x - obj0[0]), float(grasp.y - obj0[1])],
         }
 
 
@@ -139,7 +141,9 @@ class PlaceEmptyCupAdapter(TaskAdapter):
         gval = _gripper_val(env, arm)
         anchor = np.array([grasp.x, grasp.y, grasp.z], dtype=float)
         d_ee_anchor = float(np.linalg.norm(ee - anchor))
-        held_near = float(np.linalg.norm(cup_p[:2] - ee[:2])) < 0.09 and cup_p[2] > init_p[2] + 0.02
+        held_near = float(np.linalg.norm(cup_p[:2] - ee[:2])) < 0.09 and (
+            cup_p[2] > init_p[2] + 0.02 or (gval < 0.6 and cup_p[2] > init_p[2] - 0.01)
+        )
 
         if "straddle" in c:
             d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
@@ -148,16 +152,16 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_z = (0.020 - dz) / 0.020
             s_open = (gval - 0.3) / 0.7
             score = min(s_xy, s_z, s_open)
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "centered" in c:
             d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
             s_xy = (0.012 - d_xy) / 0.012
             s_z = (float(ee[2]) - (anchor[2] + 0.02)) / 0.05
             score = min(s_xy, s_z)
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "slipped" in c:
             slipped = bool(state.get("was_lifted", False)) and not held_near
-            return slipped, (1.0 if slipped else -1.0)
+            return bool(slipped), (1.0 if slipped else -1.0)
         if "tipped" in c or "pushed away" in c:
             disp = float(np.hypot(cup_p[0] - init_p[0], cup_p[1] - init_p[1]))
             s_disp = (disp - 0.05) / 0.02
@@ -165,7 +169,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             score = max(s_disp, s_fall)
             if held_near:
                 score = min(score, -1.0)
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "lifted" in c or "holding" in c:
             dz = float(cup_p[2] - init_p[2])
             score = (dz - 0.03) / 0.03
@@ -173,13 +177,13 @@ class PlaceEmptyCupAdapter(TaskAdapter):
                 score = min(score, -0.5)
             if score > 0:
                 state["was_lifted"] = True
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "above" in c:
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
             s_xy = (0.025 - d_xy) / 0.025
             s_z = (float(cup_p[2]) - (init_p[2] + 0.02)) / 0.03
             score = min(s_xy, s_z)
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "seated" in c or "touching" in c:
             # still held by the gripper, being lowered onto the coaster
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
@@ -187,7 +191,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_lo = (float(cup_p[2]) - (zone.z - 0.01)) / 0.02
             s_hi = ((zone.z + 0.03) - float(cup_p[2])) / 0.02
             score = min(s_xy, s_lo, s_hi)
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "inside" in c or "resting" in c or "on target" in c or "on the coaster" in c:
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
             s_xy = (0.035 - d_xy) / 0.035
@@ -195,7 +199,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_hi = ((zone.z + 0.03) - float(cup_p[2])) / 0.02
             s_rel = 1.0 if (gval > 0.6 and not held_near) else -1.0
             score = min(s_xy, s_lo, s_hi, s_rel)
-            return score > 0, score
+            return bool(score > 0), float(score)
         if "success" in c or c in ("complete", "done", "task complete"):
             ok = bool(env.check_success())
             return ok, (1.0 if ok else -1.0)

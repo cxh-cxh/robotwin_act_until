@@ -98,7 +98,7 @@ class RoboTwinDriver:
         a_max: float = 0.5,
         settle_ticks: int = 4,
         seed: int = 0,
-        gripper_move_s: float = 0.5,
+        gripper_move_s: float = 1.2,
     ):
         self.env = env
         self.adapter = adapter

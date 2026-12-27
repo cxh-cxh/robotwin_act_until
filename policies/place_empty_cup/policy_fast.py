@@ -29,6 +29,8 @@ def run_policy(ctx: PolicyContext, task_info: dict) -> None:
     cup = ctx.locate("cup")
     coaster = ctx.locate("coaster")
     place_z = coaster.z + task_info["object_grasp_offset_z"] + 0.006
+    off_x, off_y = task_info.get("object_offset_xy", [0.0, 0.0])
+    place_x, place_y = coaster.x + off_x, coaster.y + off_y
 
     ctx.move_to(cup.to_pose(z_offset=0.10), speed=0.25, phase_name="approach_above_cup")
     grasped = _descend_and_grasp(ctx, max_dist=0.11, tag="v1")
@@ -47,7 +49,7 @@ def run_policy(ctx: PolicyContext, task_info: dict) -> None:
             return
 
     ctx.move_relative(dz=0.05, speed=0.10, phase_name="lift_clear")
-    ctx.move_to(Pose3D(coaster.x, coaster.y, place_z + 0.09, quat=cup.quat), speed=0.20, phase_name="move_above_coaster")
+    ctx.move_to(Pose3D(place_x, place_y, place_z + 0.09, quat=cup.quat), speed=0.20, phase_name="move_above_coaster")
     ctx.act_until(
         Translate(axis="down", max_dist=0.10),
         until="cup seated on target coaster",
