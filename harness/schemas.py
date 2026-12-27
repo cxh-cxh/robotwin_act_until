@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Literal, Optional, Sequence, Union
 
@@ -39,6 +39,25 @@ class ActResult:
     num_checks: int
     min_prob: float
     oscillation_count: int
+
+
+@dataclass
+class StepOutcome:
+    """Result of one control tick along a planned motion (driver protocol)."""
+
+    s: float  # Cartesian distance travelled along the motion direction (m)
+    speed: float  # commanded speed at this tick (m/s)
+    done: bool = False  # planned path/limit reached
+    blocked: Optional[str] = None  # None | "limit" | "ik_fail" | "timeout"
+
+
+@dataclass
+class BrakeOutcome:
+    """Result of the physical braking ramp after a monitor trigger."""
+
+    final_pose: "Pose3D"
+    overshoot_m: float
+    trace: list[dict] = field(default_factory=list)
 
 
 @dataclass

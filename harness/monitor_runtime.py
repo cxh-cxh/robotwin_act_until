@@ -333,17 +333,25 @@ class DelayedMonitorChannel:
         self.last_sample_time = -float("inf")
         return self.current_phase_id
 
+    def sample_due(self, sim_time: float) -> bool:
+        return sim_time - self.last_sample_time + 1e-12 >= self.cfg.sample_interval_s
+
+    def visible(self, frames: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        return filter_and_resize(frames, self.cfg.cameras, self.cfg.resolution)
+
     def maybe_sample(
         self,
         sim_time: float,
         frames: dict[str, np.ndarray],
         until_cond: str,
         abort_cond: Optional[str] = None,
+        obs: Optional[dict[str, np.ndarray]] = None,
     ) -> Optional[MonitorReading]:
-        if sim_time - self.last_sample_time + 1e-12 < self.cfg.sample_interval_s:
+        if not self.sample_due(sim_time):
             return None
         self.last_sample_time = sim_time
-        obs = filter_and_resize(frames, self.cfg.cameras, self.cfg.resolution)
+        if obs is None:
+            obs = filter_and_resize(frames, self.cfg.cameras, self.cfg.resolution)
         reading = self.backend.query(obs, until_cond, abort_cond, self.current_phase_id, sim_time)
         reading.phase_id = self.current_phase_id
         reading.condition = until_cond

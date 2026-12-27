@@ -111,6 +111,22 @@ def test_delayed_channel_sample_interval_and_phase_isolation():
     assert r3.phase_id == 2
 
 
+def test_channel_sample_due_visible_and_prefiltered_obs():
+    cfg = make_cfg(latency_ms=100, sample_interval_ms=100, cameras=["head"], resolution=(8, 6))
+    ch = DelayedMonitorChannel(QueueBackend(), cfg)
+    ch.start_phase()
+    assert ch.sample_due(0.0) is True
+    r = ch.maybe_sample(0.0, {"head": np.zeros((24, 32, 3), dtype=np.uint8)}, "c")
+    assert r is not None
+    assert ch.sample_due(0.05) is False
+    assert ch.sample_due(0.1) is True
+    obs = ch.visible({"head": np.zeros((24, 32, 3), dtype=np.uint8), "wrist": np.zeros((24, 32, 3), dtype=np.uint8)})
+    assert set(obs) == {"head"} and obs["head"].shape == (6, 8, 3)
+    r2 = ch.maybe_sample(0.1, {}, "c", obs=obs)
+    assert r2 is not None
+    assert ch.backend.calls[-1][0] is obs
+
+
 def test_filter_and_resize_selects_configured_cameras_only():
     frames = {
         "head": np.zeros((360, 480, 3), dtype=np.uint8),
