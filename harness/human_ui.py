@@ -71,15 +71,14 @@ def render_screen(frames: dict, until_cond: str = "", abort_cond: Optional[str] 
 
 def terminal_human_query(frames: dict, until_cond: str = "", abort_cond: Optional[str] = None) -> MonitorStatus:
     """Show the current monitor frame and block until the human presses one of the 4 keys."""
-    import os
-    import select
-    import termios
-    import tty
-
     if not sys.stdin.isatty():
         raise RuntimeError(
             "HumanMonitor terminal UI needs an interactive TTY; run the command in a terminal / tmux / `ssh -t`."
         )
+    import os
+    import select
+    import termios
+    import tty
     fd = sys.stdin.fileno()
     screen = render_screen(frames, until_cond, abort_cond)
     old = termios.tcgetattr(fd)
