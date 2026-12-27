@@ -1,0 +1,180 @@
+"""Unified data contracts for the act_until harness (plan section 3.1)."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from enum import Enum
+from typing import Literal, Optional, Sequence, Union
+
+
+class MonitorStatus(str, Enum):
+    CONTINUE = "continue"
+    COMPLETE = "complete"
+    ABORT = "abort"
+    UNKNOWN = "unknown"
+
+
+@dataclass
+class MonitorReading:
+    phase_id: int
+    condition: str
+    sample_time_s: float  # sim time t_s when the frame was captured
+    deliver_time_s: float  # effective time t_s + tau
+    status: MonitorStatus
+    prob: float  # p_complete in [0, 1]
+    abort_prob: float = 0.0
+    raw_output: str = ""
+
+
+@dataclass
+class ActResult:
+    phase_id: int
+    phase_name: str
+    stopped_by: Literal["complete", "abort", "limit", "timeout", "ik_fail"]
+    start_pose: list[float]  # [x, y, z, qw, qx, qy, qz]
+    trigger_pose: list[float]
+    final_pose: list[float]
+    brake_overshoot_m: float
+    elapsed_s: float
+    num_checks: int
+    min_prob: float
+    oscillation_count: int
+
+
+@dataclass
+class Pose3D:
+    x: float
+    y: float
+    z: float
+    roll: float = 0.0
+    pitch: float = 0.0
+    yaw: float = 0.0
+
+    def position(self) -> tuple[float, float, float]:
+        return (self.x, self.y, self.z)
+
+    def to_list(self) -> list[float]:
+        """Return [x, y, z, qw, qx, qy, qz] using ZYX (yaw-pitch-roll) Euler order."""
+        cr, sr = math.cos(self.roll / 2), math.sin(self.roll / 2)
+        cp, sp = math.cos(self.pitch / 2), math.sin(self.pitch / 2)
+        cy, sy = math.cos(self.yaw / 2), math.sin(self.yaw / 2)
+        qw = cr * cp * cy + sr * sp * sy
+        qx = sr * cp * cy - cr * sp * sy
+        qy = cr * sp * cy + sr * cp * sy
+        qz = cr * cp * sy - sr * sp * cy
+        return [self.x, self.y, self.z, qw, qx, qy, qz]
+
+    @classmethod
+    def from_pose_list(cls, values: Sequence[float]) -> "Pose3D":
+        x, y, z, qw, qx, qy, qz = list(values)[:7]
+        roll = math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
+        pitch = math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx))))
+        yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+        return cls(x, y, z, roll, pitch, yaw)
+
+
+@dataclass
+class Anchor3D:
+    x: float
+    y: float
+    z: float
+    label: str = ""
+    yaw: float = 0.0
+
+    def to_pose(self, z_offset: float = 0.0) -> Pose3D:
+        return Pose3D(self.x, self.y, self.z + z_offset, yaw=self.yaw)
+
+
+@dataclass(frozen=True)
+class Translate:
+    """Move along an axis or an explicit vector for up to max_dist metres."""
+
+    axis: str = ""
+    vec: Optional[tuple[float, float, float]] = None
+    max_dist: float = 0.10
+
+
+@dataclass(frozen=True)
+class MoveToward:
+    """Move in a straight line toward a target pose/anchor/point."""
+
+    target: Union[Pose3D, Anchor3D, tuple[float, float, float]]
+    max_dist: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class Rotate:
+    """In-place rotation (orientation only; no translation)."""
+
+    axis: str = "yaw"
+    angle_rad: float = 0.0
+
+
+MotionSpec = Union[Translate, MoveToward, Rotate]
+
+_AXIS_VECTORS: dict[str, tuple[float, float, float]] = {
+    "x": (1.0, 0.0, 0.0),
+    "+x": (1.0, 0.0, 0.0),
+    "-x": (-1.0, 0.0, 0.0),
+    "y": (0.0, 1.0, 0.0),
+    "+y": (0.0, 1.0, 0.0),
+    "-y": (0.0, -1.0, 0.0),
+    "z": (0.0, 0.0, 1.0),
+    "+z": (0.0, 0.0, 1.0),
+    "-z": (0.0, 0.0, -1.0),
+    "up": (0.0, 0.0, 1.0),
+    "down": (0.0, 0.0, -1.0),
+}
+
+
+def _target_position(target: Union[Pose3D, Anchor3D, Sequence[float]]) -> tuple[float, float, float]:
+    if isinstance(target, (Pose3D, Anchor3D)):
+        return (target.x, target.y, target.z)
+    vals = list(target)
+    if len(vals) < 3:
+        raise ValueError("move target must provide x, y, z")
+    return (float(vals[0]), float(vals[1]), float(vals[2]))
+
+
+def resolve_motion(motion: MotionSpec, current_xyz: Sequence[float]) -> tuple[tuple[float, float, float], float]:
+    """Return (unit_direction, total_dist) for a motion spec from the current EE position."""
+    if isinstance(motion, Translate):
+        if motion.vec is not None:
+            vx, vy, vz = motion.vec
+            norm = math.sqrt(vx * vx + vy * vy + vz * vz)
+            if norm <= 1e-12:
+                return (0.0, 0.0, 0.0), 0.0
+            direction = (vx / norm, vy / norm, vz / norm)
+        else:
+            key = motion.axis.strip().lower()
+            if key not in _AXIS_VECTORS:
+                raise ValueError(f"unknown Translate axis: {motion.axis!r}")
+            direction = _AXIS_VECTORS[key]
+        return direction, max(0.0, float(motion.max_dist))
+    if isinstance(motion, MoveToward):
+        tx, ty, tz = _target_position(motion.target)
+        dx, dy, dz = tx - current_xyz[0], ty - current_xyz[1], tz - current_xyz[2]
+        dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if dist <= 1e-12:
+            return (0.0, 0.0, 0.0), 0.0
+        direction = (dx / dist, dy / dist, dz / dist)
+        total = dist if motion.max_dist is None else min(dist, max(0.0, float(motion.max_dist)))
+        return direction, total
+    if isinstance(motion, Rotate):
+        return (0.0, 0.0, 0.0), 0.0
+    raise TypeError(f"unsupported motion spec: {type(motion)!r}")
+
+
+def count_oscillations(probs: Sequence[float], min_delta: float = 0.03) -> int:
+    """Count direction reversals in a p(t) series (ignoring tiny jitter)."""
+    reversals = 0
+    last_sign = 0
+    for a, b in zip(probs, probs[1:]):
+        delta = b - a
+        if abs(delta) < min_delta:
+            continue
+        sign = 1 if delta > 0 else -1
+        if last_sign != 0 and sign != last_sign:
+            reversals += 1
+        last_sign = sign
+    return reversals
