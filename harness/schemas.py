@@ -49,12 +49,18 @@ class Pose3D:
     roll: float = 0.0
     pitch: float = 0.0
     yaw: float = 0.0
+    # Explicit (qw, qx, qy, qz). When set it is used verbatim by to_list(), because
+    # the RPY roundtrip is lossy at gimbal lock (pitch = +-90deg, e.g. top-down grasps).
+    quat: Optional[tuple[float, float, float, float]] = None
 
     def position(self) -> tuple[float, float, float]:
         return (self.x, self.y, self.z)
 
     def to_list(self) -> list[float]:
         """Return [x, y, z, qw, qx, qy, qz] using ZYX (yaw-pitch-roll) Euler order."""
+        if self.quat is not None:
+            qw, qx, qy, qz = self.quat
+            return [self.x, self.y, self.z, qw, qx, qy, qz]
         cr, sr = math.cos(self.roll / 2), math.sin(self.roll / 2)
         cp, sp = math.cos(self.pitch / 2), math.sin(self.pitch / 2)
         cy, sy = math.cos(self.yaw / 2), math.sin(self.yaw / 2)
@@ -70,7 +76,7 @@ class Pose3D:
         roll = math.atan2(2 * (qw * qx + qy * qz), 1 - 2 * (qx * qx + qy * qy))
         pitch = math.asin(max(-1.0, min(1.0, 2 * (qw * qy - qz * qx))))
         yaw = math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
-        return cls(x, y, z, roll, pitch, yaw)
+        return cls(x, y, z, roll, pitch, yaw, quat=(qw, qx, qy, qz))
 
 
 @dataclass
@@ -80,8 +86,11 @@ class Anchor3D:
     z: float
     label: str = ""
     yaw: float = 0.0
+    quat: Optional[tuple[float, float, float, float]] = None
 
     def to_pose(self, z_offset: float = 0.0) -> Pose3D:
+        if self.quat is not None:
+            return Pose3D(self.x, self.y, self.z + z_offset, quat=self.quat)
         return Pose3D(self.x, self.y, self.z + z_offset, yaw=self.yaw)
 
 

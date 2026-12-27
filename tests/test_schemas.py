@@ -54,6 +54,18 @@ def test_pose3d_roundtrip_from_pose_list():
     assert [again.roll, again.pitch, again.yaw] == pytest.approx([0.2, -0.1, 0.7], abs=1e-9)
 
 
+def test_pose3d_from_pose_list_preserves_exact_quaternion_at_gimbal_lock():
+    q = (0.5, -0.5, 0.5, 0.5)
+    pose = Pose3D.from_pose_list([0.1, 0.2, 0.3, *q])
+    assert pose.to_list()[3:] == pytest.approx(q, abs=1e-9)
+
+
+def test_anchor3d_to_pose_carries_suggested_quaternion():
+    a = Anchor3D(x=0.0, y=0.0, z=0.9, quat=(0.5, -0.5, 0.5, 0.5))
+    p = a.to_pose(z_offset=0.1)
+    assert p.to_list() == pytest.approx([0.0, 0.0, 1.0, 0.5, -0.5, 0.5, 0.5])
+
+
 def test_anchor3d_to_pose_with_offsets():
     a = Anchor3D(x=0.1, y=0.2, z=0.025, label="cup", yaw=0.5)
     p = a.to_pose(z_offset=0.18)
