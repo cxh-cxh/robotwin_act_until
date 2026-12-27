@@ -1,9 +1,10 @@
 name: perceive_noisy
 # ~2 cm systematic bias on locate() (control-point anchor shifted in +x), light Gaussian jitter,
-# and one mid-episode perturbation at t=2.5 s (object dragged by (+4, -2) cm).
+# and one mid-episode perturbation at t=0.5 s (object dragged by (+4, -2) cm on the table while the
+# arm is still in free-space approach, before any gripper contact).
 bias_xyz: [0.02, 0.0, 0.0]
 std_xyz: [0.002, 0.002, 0.0]
 perturbations:
-  - at_sim_time: 2.5
+  - at_sim_time: 0.5
     object: _target_
     delta_xyz: [0.04, -0.02, 0.0]

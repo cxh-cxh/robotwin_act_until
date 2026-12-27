@@ -111,6 +111,10 @@ def test_lifted_and_slipped_predicates_with_state():
     env = FakeEnv([ZONE.x, ZONE.y, 0.748], ZONE, ee=[ZONE.x + 0.04, ZONE.y, 1.03], gval=1.0)
     truth_slip, score = adapter.evaluate(env, "right", "cup slipped out of gripper", state)
     assert truth_slip is True and score > 0
+    # a tipped cup that slid away from the gripper must NOT count as held, even though its z rose
+    env = FakeEnv([0.3591, -0.2275, 0.7726], ZONE, ee=[0.309, -0.1736, 0.9154], gval=0.0)
+    truth_lifted, _ = adapter.evaluate(env, "right", "cup is lifted clear of the table", state)
+    assert truth_lifted is False
 
 
 def test_seated_and_resting_predicates():

@@ -141,9 +141,10 @@ class PlaceEmptyCupAdapter(TaskAdapter):
         gval = _gripper_val(env, arm)
         anchor = np.array([grasp.x, grasp.y, grasp.z], dtype=float)
         d_ee_anchor = float(np.linalg.norm(ee - anchor))
-        held_near = float(np.linalg.norm(cup_p[:2] - ee[:2])) < 0.09 and (
-            cup_p[2] > init_p[2] + 0.02 or (gval < 0.6 and cup_p[2] > init_p[2] - 0.01)
-        )
+        # "held" = cup tracks the EE horizontally AND the EE-cup vertical offset matches the grasp geometry
+        grasp_offset_z = float(grasp.z - init_p[2])
+        vertical_ok = abs((float(ee[2]) - float(cup_p[2])) - grasp_offset_z) < 0.05
+        held_near = float(np.linalg.norm(cup_p[:2] - ee[:2])) < 0.075 and vertical_ok
 
         if "straddle" in c:
             d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
