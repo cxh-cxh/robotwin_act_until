@@ -1,6 +1,22 @@
 import pytest
 
-from harness.robotwin_driver import _RTMotionHandle, brake_speed_profile
+from harness.robotwin_driver import _RTMotionHandle, brake_speed_profile, target_pose7
+from harness.schemas import MoveToward, Pose3D, Translate
+
+
+def test_target_pose7_carries_move_toward_orientation():
+    base = [0.0, 0.0, 1.0, 0.7036, 0.0, 0.0, 0.7106]
+    target = Pose3D.from_pose_list([0.3, -0.1, 0.9, 0.5, -0.5, 0.5, 0.5])
+    out = target_pose7(base, (0.6, 0.8, 0.0), 0.25, MoveToward(target=target))
+    assert out[:3] == pytest.approx([0.15, 0.2, 1.0])
+    assert out[3:] == pytest.approx([0.5, -0.5, 0.5, 0.5])
+
+
+def test_target_pose7_translate_keeps_current_orientation():
+    base = [0.0, 0.0, 1.0, 0.7036, 0.0, 0.0, 0.7106]
+    out = target_pose7(base, (0.0, 0.0, -1.0), 0.1, Translate(axis="down", max_dist=0.1))
+    assert out[:3] == pytest.approx([0.0, 0.0, 0.9])
+    assert out[3:] == pytest.approx(base[3:])
 
 
 def test_brake_speed_profile_decelerates_linearly_and_matches_v2_over_2a():

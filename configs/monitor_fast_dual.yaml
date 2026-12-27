@@ -1,0 +1,10 @@
+name: monitor_fast_dual
+latency_ms: 30
+sample_interval_ms: 30
+cameras: [head_camera, wrist]
+resolution: [320, 240]
+backend: vlm
+th_complete: 0.65
+th_abort: 0.65
+th_conf: 0.55
+noise_std: 0.6

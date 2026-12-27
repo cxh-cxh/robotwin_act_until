@@ -180,6 +180,14 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_z = (float(cup_p[2]) - (init_p[2] + 0.02)) / 0.03
             score = min(s_xy, s_z)
             return score > 0, score
+        if "seated" in c or "touching" in c:
+            # still held by the gripper, being lowered onto the coaster
+            d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
+            s_xy = (0.030 - d_xy) / 0.030
+            s_lo = (float(cup_p[2]) - (zone.z - 0.01)) / 0.02
+            s_hi = ((zone.z + 0.03) - float(cup_p[2])) / 0.02
+            score = min(s_xy, s_lo, s_hi)
+            return score > 0, score
         if "inside" in c or "resting" in c or "on target" in c or "on the coaster" in c:
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
             s_xy = (0.035 - d_xy) / 0.035

@@ -1,0 +1,4 @@
+name: perceive_nominal
+bias_xyz: [0.0, 0.0, 0.0]
+std_xyz: [0.0, 0.0, 0.0]
+perturbations: []

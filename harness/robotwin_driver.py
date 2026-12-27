@@ -14,7 +14,19 @@ from typing import Any, Optional
 
 import numpy as np
 
-from .schemas import Anchor3D, BrakeOutcome, MotionSpec, Pose3D, StepOutcome, resolve_motion
+from .schemas import Anchor3D, BrakeOutcome, MotionSpec, MoveToward, Pose3D, StepOutcome, resolve_motion
+
+
+def target_pose7(base_pose7, direction, dist: float, motion: MotionSpec) -> list[float]:
+    """Cartesian target for plan_path: shifted position + orientation (MoveToward target quat or current)."""
+    if isinstance(motion, MoveToward) and hasattr(motion.target, "to_list"):
+        quat = [float(v) for v in motion.target.to_list()[3:7]]
+    elif isinstance(motion, MoveToward) and isinstance(motion.target, (list, tuple)) and len(motion.target) >= 7:
+        quat = [float(v) for v in motion.target[3:7]]
+    else:
+        quat = [float(v) for v in base_pose7[3:7]]
+    pos = [float(base_pose7[i] + direction[i] * dist) for i in range(3)]
+    return pos + quat
 
 
 def brake_speed_profile(v_cur: float, a_max: float, dt: float) -> list[float]:
@@ -227,9 +239,7 @@ class RoboTwinDriver:
         planned = 0.0
         for frac in (1.0, 0.75, 0.5, 0.35, 0.25, 0.15, 0.08, 0.04):
             dist = total * frac
-            target = list(base_pose)
-            for i in range(3):
-                target[i] = float(base_pose[i] + direction[i] * dist)
+            target = target_pose7(base_pose, direction, dist, motion)
             res = self._call_plan(target)
             if res is not None:
                 chosen = res

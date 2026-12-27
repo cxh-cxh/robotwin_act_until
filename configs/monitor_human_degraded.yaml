@@ -1,0 +1,10 @@
+name: monitor_human_degraded
+latency_ms: 200
+sample_interval_ms: 100
+cameras: [head_camera]
+resolution: [320, 240]
+backend: human
+th_complete: 0.65
+th_abort: 0.65
+th_conf: 0.55
+noise_std: 0.6
