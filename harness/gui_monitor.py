@@ -58,12 +58,18 @@ class HumanFeedbackWindow:
         visible_cameras: Optional[list[str]] = None,
         latency_ms: Optional[float] = None,
         title: str = "RoboTwin Human Monitor (3-camera + keyboard feedback)",
+        decision_timeout_s: float = 0.25,
+        default_status: MonitorStatus = MonitorStatus.CONTINUE,
     ):
         self.visible = set(visible_cameras or ["head_camera", "left_camera", "right_camera"])
         self.latency_ms = latency_ms
         self.title = title
+        # Non-blocking human monitor: wait at most one sample interval for a key/click, else default_status.
+        self.decision_timeout_s = max(0.0, float(decision_timeout_s))
+        self.default_status = default_status
         self.alive = False
         self._decision: Optional[MonitorStatus] = None
+        self._pending: Optional[MonitorStatus] = None
         self._waiting = False
         self._photos: dict[str, Any] = {}
         self._init_error: Optional[BaseException] = None
@@ -200,6 +206,14 @@ class HumanFeedbackWindow:
             ).pack(fill=tk.X, pady=(0, 2))
         tk.Label(
             panel,
+            text=(
+                f"non-blocking: no input for {self.decision_timeout_s * 1000:.0f} ms "
+                f"-> auto {self.default_status.value.title()}"
+            ),
+            fg="#88aabb", bg=_BG, font=("DejaVu Sans", 10), anchor="w", justify="left", wraplength=360,
+        ).pack(fill=tk.X, pady=(0, 2))
+        tk.Label(
+            panel,
             text="Keys: Space=Continue  Enter=Complete  Esc=Abort  U=Unknown   (or click the buttons)",
             fg="#777777", bg=_BG, font=("DejaVu Sans", 9), anchor="w", justify="left", wraplength=360,
         ).pack(fill=tk.X, pady=(2, 0))
@@ -223,8 +237,13 @@ class HumanFeedbackWindow:
         return "break"
 
     def _pick(self, status: MonitorStatus) -> None:
-        if self.alive and self._waiting and self._decision is None:
+        if not self.alive:
+            return
+        if self._waiting and self._decision is None:
             self._decision = status
+        elif not self._waiting:
+            # latch a key/click that arrived between two monitor queries for the next query
+            self._pending = status
 
     def _on_close(self) -> None:
         if self._waiting and self._decision is None:
@@ -271,7 +290,11 @@ class HumanFeedbackWindow:
         until_cond: str = "",
         abort_cond: Optional[str] = None,
     ) -> MonitorStatus:
-        """Block until the human presses a key / clicks a button (or closes the window -> Abort)."""
+        """Non-blocking human verdict: wait at most decision_timeout_s, then return default_status (Continue).
+
+        A keypress / button click during the window is returned immediately; one that arrived between two
+        monitor queries is latched and applied to the next query. Closing the window counts as Abort.
+        """
         if not self.alive or self.root is None:
             detail = f" ({self._init_error!r})" if self._init_error else ""
             from .human_ui import terminal_human_query
@@ -281,12 +304,89 @@ class HumanFeedbackWindow:
             raise RuntimeError(f"HumanFeedbackWindow is not available{detail}; no DISPLAY/Tk and no interactive TTY")
         tk = self._tk
         self._decision = None
-        self._waiting = True
+        pending = self._pending
+        self._pending = None
+        if pending is not None:
+            self._decision = pending
+        self._waiting = self._decision is None
+        default_used = False
         try:
             self.query_label.configure(text="monitor query received — judge from the cameras")
             self.until_label.configure(text=until_cond or "-")
             self.abort_label.configure(text=abort_cond or "-")
             self.status_label.configure(text="WAITING FOR YOUR VERDICT", fg="#ffd54a")
+            self.root.deiconify()
+            self.root.lift()
+            try:
+                self.root.attributes("-topmost", True)
+            except Exception:
+                pass
+            self.root.update_idletasks()
+            self.root.update()
+            try:
+                self.root.focus_force()
+            except Exception:
+                pass
+        except tk.TclError:
+            self.alive = False
+        deadline = time.monotonic() + self.decision_timeout_s
+        while self.alive and self._decision is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._decision = self.default_status
+                default_used = True
+                break
+            try:
+                self.status_label.configure(
+                    text=f"WAITING FOR YOUR VERDICT  (auto {self.default_status.value} in {remaining:.2f} s)",
+                    fg="#ffd54a",
+                )
+            except Exception:
+                pass
+            try:
+                self.root.update()
+            except tk.TclError:
+                self.alive = False
+                break
+            time.sleep(min(0.02, max(0.0, remaining)))
+        self._waiting = False
+        status = self._decision if self._decision is not None else self.default_status
+        self._decision = None
+        try:
+            text = f"verdict: {status.value.upper()}"
+            if default_used:
+                text += f" (default — no input within {self.decision_timeout_s * 1000:.0f} ms)"
+            if self.latency_ms:
+                text += f"; stops the robot after {self.latency_ms:.0f} ms virtual latency"
+            self.status_label.configure(text=text, fg=_STATUS_COLORS.get(status, "#dddddd"))
+            self.root.update_idletasks()
+            self.root.update()
+        except Exception:
+            pass
+        return status
+
+    def set_notice(self, text: str, color: str = "#dddddd") -> None:
+        """Update the status line while no monitor query is pending."""
+        if self.alive and self.root is not None:
+            try:
+                self.status_label.configure(text=text, fg=color)
+                self.root.update_idletasks()
+                self.root.update()
+            except Exception:
+                pass
+
+    def wait_for_start(self, prompt_text: str = "READY — press Enter (or click any button) to start") -> bool:
+        """Optional one-time ready gate before the episode: blocks until a key/click (Esc or closing cancels)."""
+        if not self.alive or self.root is None:
+            return False
+        tk = self._tk
+        self._decision = None
+        self._pending = None
+        self._waiting = True
+        try:
+            self.until_label.configure(text="(not started)")
+            self.abort_label.configure(text="(not started)")
+            self.status_label.configure(text=prompt_text, fg="#ffd54a")
             self.root.deiconify()
             self.root.lift()
             try:
@@ -309,18 +409,11 @@ class HumanFeedbackWindow:
                 break
             time.sleep(0.01)
         self._waiting = False
-        status = self._decision if self._decision is not None else MonitorStatus.ABORT
+        decision = self._decision
         self._decision = None
-        try:
-            text = f"verdict: {status.value.upper()}"
-            if self.latency_ms:
-                text += f"  (stops the robot after {self.latency_ms:.0f} ms virtual latency)"
-            self.status_label.configure(text=text, fg=_STATUS_COLORS.get(status, "#dddddd"))
-            self.root.update_idletasks()
-            self.root.update()
-        except Exception:
-            pass
-        return status
+        if not self.alive:
+            return False
+        return decision is not MonitorStatus.ABORT
 
     def close(self) -> None:
         self.alive = False

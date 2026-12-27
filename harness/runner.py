@@ -137,6 +137,7 @@ def run_episode(
     robotwin_root: Optional[str] = None,
     strict: bool = False,
     verbose: bool = True,
+    human_ready_gate: bool = False,
 ) -> dict:
     """Run one episode on the RoboTwin 2.0 host and write the full diagnostic bundle."""
     from .robotwin_driver import RoboTwinDriver
@@ -195,9 +196,15 @@ def run_episode(
     if backend_name == "human":
         from .gui_monitor import HumanFeedbackWindow
 
-        gui = HumanFeedbackWindow(visible_cameras=monitor_cfg.cameras, latency_ms=monitor_cfg.latency_ms)
+        human_timeout_ms = float((monitor_cfg.extra or {}).get("human_timeout_ms", monitor_cfg.sample_interval_ms))
+        gui = HumanFeedbackWindow(
+            visible_cameras=monitor_cfg.cameras,
+            latency_ms=monitor_cfg.latency_ms,
+            decision_timeout_s=human_timeout_ms / 1000.0,
+        )
         env._camera_monitor = gui  # receives the live 3-camera frames from _refresh_camera_monitor()
         env._monitor_captured = False
+        driver.render_frames()  # prime the 3-camera window with the initial frames
     backend = make_backend(
         monitor_cfg, driver, seed, human_input_fn=(gui.wait_for_decision if gui is not None else None)
     )
@@ -208,9 +215,13 @@ def run_episode(
 
     error: Optional[str] = None
     success = False
+    start_ok = True
+    if gui is not None and human_ready_gate:
+        start_ok = gui.wait_for_start()
     try:
-        module.run_policy(ctx, task_info)
-        success = bool(driver.task_success())
+        if start_ok:
+            module.run_policy(ctx, task_info)
+            success = bool(driver.task_success())
     except Exception as exc:  # keep artifacts even when a policy crashes
         error = f"{type(exc).__name__}: {exc}"
         if verbose:
@@ -330,6 +341,8 @@ def run_cli(argv: Optional[list[str]] = None) -> int:
     p_run.add_argument("--backend", default=None, choices=["sim_oracle", "vlm", "human"])
     p_run.add_argument("--task-config", default="demo_clean")
     p_run.add_argument("--robotwin-root", default=None)
+    p_run.add_argument("--human-ready-gate", action="store_true",
+                       help="human backend: wait for Enter/click on the GUI window before starting the episode")
 
     p_matrix = sub.add_parser("matrix", help="run a cross-eval matrix (e.g. 2x2 policy x monitor)")
     p_matrix.add_argument("--task", required=True)
@@ -389,6 +402,7 @@ def run_cli(argv: Optional[list[str]] = None) -> int:
             backend_override=args.backend,
             task_config=args.task_config,
             robotwin_root=args.robotwin_root,
+            human_ready_gate=bool(getattr(args, "human_ready_gate", False)),
         )
         return 0 if summary.get("error") is None else 1
 

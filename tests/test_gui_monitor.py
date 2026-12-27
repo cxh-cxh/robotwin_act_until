@@ -52,3 +52,19 @@ def test_unavailable_window_without_tty_raises(monkeypatch):
     monkeypatch.setattr("harness.gui_monitor.sys.stdin", _NoTTY())
     with pytest.raises(RuntimeError):
         w.wait_for_decision({}, "u", None)
+
+
+def test_blank_window_cannot_start():
+    assert _blank_window().wait_for_start() is False
+
+
+def test_nonblocking_defaults_are_continue():
+    # the non-blocking contract is encoded in the constructor defaults:
+    # decision_timeout_s defaults to one sample interval, default verdict is CONTINUE
+    import inspect
+
+    from harness.schemas import MonitorStatus as MS
+
+    sig = inspect.signature(HumanFeedbackWindow.__init__)
+    assert sig.parameters["decision_timeout_s"].default == 0.25
+    assert sig.parameters["default_status"].default is MS.CONTINUE
