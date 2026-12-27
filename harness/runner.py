@@ -198,6 +198,15 @@ def run_episode(
                 os.environ["ROBOTWIN_CAMERA_MONITOR"] = prev_camera_monitor
     driver = RoboTwinDriver(env, adapter, perceive_cfg=perceive_cfg, seed=seed, vision_only=True)
     recorder = TelemetryRecorder(str(out_dir), meta=meta, monitor_cfg=monitor_cfg, video=video)
+    try:
+        # save the episode's initial head-camera RGB frame for the iteration record (camera data only)
+        from PIL import Image
+
+        head_rgb = driver.render_frames().get("head_camera")
+        if head_rgb is not None:
+            Image.fromarray(head_rgb.astype("uint8")).save(out_dir / "initial_frame.png")
+    except Exception:
+        pass
     if backend_name == "human":
         from .gui_monitor import HumanFeedbackWindow
 
