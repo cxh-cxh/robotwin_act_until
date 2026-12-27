@@ -1,0 +1,13 @@
+name: monitor_human_live
+# Live keyboard-feedback variant of the degraded human monitor: 200 ms virtual latency, head camera only,
+# 250 ms sample interval (one keypress advances the sampled simulation by 250 ms; latency < interval so the
+# COMPLETE adjudication is delivered before the next prompt).
+latency_ms: 200
+sample_interval_ms: 250
+cameras: [head_camera]
+resolution: [320, 240]
+backend: human
+th_complete: 0.65
+th_abort: 0.65
+th_conf: 0.55
+noise_std: 0.6

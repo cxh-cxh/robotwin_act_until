@@ -248,12 +248,12 @@ class OracleVLMProbe:
 class HumanMonitor(BaseMonitor):
     """Degraded human-oracle probe: shows only monitor-visible frames, 4 keys: Space/Enter/Esc/U."""
 
-    def __init__(self, cfg: MonitorConfig, input_fn: Optional[Callable[[dict[str, np.ndarray]], Any]] = None):
+    def __init__(self, cfg: MonitorConfig, input_fn: Optional[Callable[..., Any]] = None):
         self.cfg = cfg
         self.input_fn = input_fn or _default_human_input
 
     def query(self, frames, until_cond, abort_cond, phase_id, sample_time_s) -> MonitorReading:
-        raw = self.input_fn(frames)
+        raw = self.input_fn(frames, until_cond, abort_cond)
         status = _normalize_human_status(raw)
         prob = 0.95 if status is MonitorStatus.COMPLETE else 0.05
         abort_prob = 0.95 if status is MonitorStatus.ABORT else 0.05
@@ -280,8 +280,14 @@ def _normalize_human_status(raw: Any) -> MonitorStatus:
     raise ValueError(f"invalid human monitor input: {raw!r} (expected one of continue/complete/abort/unknown)")
 
 
-def _default_human_input(frames: dict[str, np.ndarray]) -> MonitorStatus:
-    """Best-effort interactive viewer: Tkinter image + 4 keys, console fallback."""
+def _default_human_input(frames: dict[str, np.ndarray], until_cond: str = "", abort_cond: Optional[str] = None) -> MonitorStatus:
+    """Interactive viewer: terminal ANSI UI on a TTY, otherwise Tkinter window, otherwise console prompt."""
+    import sys
+
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        from .human_ui import terminal_human_query
+
+        return terminal_human_query(frames, until_cond, abort_cond)
     try:
         import tkinter as tk
         from PIL import ImageTk
@@ -309,11 +315,9 @@ def _default_human_input(frames: dict[str, np.ndarray]) -> MonitorStatus:
             return result["status"]
     except Exception:
         pass
-    print("[HumanMonitor] frames:", list(frames.keys()))
-    mapping = {" ": MonitorStatus.CONTINUE, "": MonitorStatus.COMPLETE, "q": MonitorStatus.ABORT, "u": MonitorStatus.UNKNOWN}
-    choice = input("Space=Continue, Enter=Complete, q=Abort, u=Unknown > ").strip().lower()
-    if choice == "":
-        return MonitorStatus.COMPLETE
+    print(f"[HumanMonitor] until={until_cond!r} abort_if={abort_cond!r} frames={list(frames.keys())}")
+    mapping = {"": MonitorStatus.CONTINUE, "c": MonitorStatus.COMPLETE, "q": MonitorStatus.ABORT, "u": MonitorStatus.UNKNOWN}
+    choice = input("Enter=Continue, c=Complete, q=Abort, u=Unknown > ").strip().lower()
     return mapping.get(choice, MonitorStatus.CONTINUE)
 
 

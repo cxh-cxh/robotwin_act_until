@@ -238,13 +238,21 @@ def test_oracle_vlm_probe_is_confident_when_visible_and_unknown_when_blind():
 
 
 def test_human_monitor_uses_injected_input_and_rejects_garbage():
-    mon = HumanMonitor(make_cfg(), input_fn=lambda frames: "complete")
-    r = mon.query({"head": np.zeros((4, 4, 3), dtype=np.uint8)}, "cond", None, 1, 0.0)
-    assert r.status is MonitorStatus.COMPLETE and r.raw_output == "human"
+    seen = {}
 
-    mon_u = HumanMonitor(make_cfg(), input_fn=lambda frames: MonitorStatus.UNKNOWN)
+    def input_fn(frames, until_cond, abort_cond):
+        seen["until"] = until_cond
+        seen["abort"] = abort_cond
+        return "complete"
+
+    mon = HumanMonitor(make_cfg(), input_fn=input_fn)
+    r = mon.query({"head": np.zeros((4, 4, 3), dtype=np.uint8)}, "cond", "bad", 1, 0.0)
+    assert r.status is MonitorStatus.COMPLETE and r.raw_output == "human"
+    assert seen == {"until": "cond", "abort": "bad"}
+
+    mon_u = HumanMonitor(make_cfg(), input_fn=lambda frames, u, a: MonitorStatus.UNKNOWN)
     assert mon_u.query({}, "cond", None, 1, 0.0).status is MonitorStatus.UNKNOWN
 
-    mon_bad = HumanMonitor(make_cfg(), input_fn=lambda frames: "banana")
+    mon_bad = HumanMonitor(make_cfg(), input_fn=lambda frames, u, a: "banana")
     with pytest.raises(ValueError):
         mon_bad.query({}, "cond", None, 1, 0.0)
