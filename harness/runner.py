@@ -238,8 +238,11 @@ def run_matrix(
     robotwin_root: Optional[str] = None,
     verbose: bool = True,
 ) -> dict:
-    runs_root_path = Path(runs_root) if runs_root else PROJECT_ROOT / "runs"
+    runs_root_path = Path(runs_root).resolve() if runs_root else PROJECT_ROOT / "runs"
     tag = tag or datetime.now().strftime("%Y%m%d_%H%M%S")
+    policies = {k: str(Path(v).resolve()) for k, v in policies.items()}
+    monitors = {k: str(Path(v).resolve()) for k, v in monitors.items()}
+    perceive_path = str(Path(perceive_path).resolve()) if perceive_path else None
     cells: dict[str, dict] = {}
     for pol_name, pol_path in policies.items():
         for mon_name, mon_path in monitors.items():

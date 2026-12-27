@@ -56,11 +56,15 @@ def build_task_env(
 ) -> tuple[Any, dict[str, Any]]:
     """Instantiate env and call setup_demo. Caller must close env when done."""
     root = root or robotwin_root()
+    prev_cwd = os.getcwd()
     os.chdir(root)
-    ensure_robotwin_on_path(root)
-    args = build_args(task_name, config_name=config_name, root=root)
-    module = importlib.import_module(f"envs.{task_name}")
-    env_cls = getattr(module, task_name)
-    env = env_cls()
-    env.setup_demo(now_ep_num=0, seed=int(seed), is_test=True, **args)
-    return env, args
+    try:
+        ensure_robotwin_on_path(root)
+        args = build_args(task_name, config_name=config_name, root=root)
+        module = importlib.import_module(f"envs.{task_name}")
+        env_cls = getattr(module, task_name)
+        env = env_cls()
+        env.setup_demo(now_ep_num=0, seed=int(seed), is_test=True, **args)
+        return env, args
+    finally:
+        os.chdir(prev_cwd)
