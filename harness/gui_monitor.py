@@ -57,7 +57,7 @@ class HumanFeedbackWindow:
         self,
         visible_cameras: Optional[list[str]] = None,
         latency_ms: Optional[float] = None,
-        title: str = "RoboTwin Human Monitor — 3-camera + keyboard feedback",
+        title: str = "RoboTwin Human Monitor (3-camera + keyboard feedback)",
     ):
         self.visible = set(visible_cameras or ["head_camera", "left_camera", "right_camera"])
         self.latency_ms = latency_ms
