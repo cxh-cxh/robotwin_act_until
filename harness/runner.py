@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 import yaml
 
+from .agent_workspace import prepare_workspace
 from .monitor_runtime import (
     DelayedMonitorChannel,
     HumanMonitor,
@@ -320,7 +321,25 @@ def run_cli(argv: Optional[list[str]] = None) -> int:
     p_val = sub.add_parser("validate", help="AST-gate a policy file")
     p_val.add_argument("--policy", required=True)
 
+    p_ws = sub.add_parser("prepare-workspace", help="materialize the clean coding-agent workspace (TASK.md, initial_frame.png, API.md, policy_v0.py)")
+    p_ws.add_argument("--task", required=True)
+    p_ws.add_argument("--seed", type=int, default=0)
+    p_ws.add_argument("--out-root", default=None)
+    p_ws.add_argument("--task-config", default="demo_clean")
+    p_ws.add_argument("--robotwin-root", default=None)
+
     args = parser.parse_args(argv)
+
+    if args.cmd == "prepare-workspace":
+        info = prepare_workspace(
+            task_name=args.task,
+            seed=args.seed,
+            out_root=args.out_root,
+            task_config=args.task_config,
+            robotwin_root=args.robotwin_root,
+        )
+        print(json.dumps(info, ensure_ascii=False))
+        return 0
 
     if args.cmd == "validate":
         try:

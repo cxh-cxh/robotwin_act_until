@@ -21,12 +21,54 @@ def _quat_of(pose_list) -> tuple[float, float, float, float]:
     return (float(vals[3]), float(vals[4]), float(vals[5]), float(vals[6]))
 
 
+_STRADDLE_WORDS = (
+    "straddle",
+    "around the rim",
+    "around the cup",
+    "around mug",
+    "fingers around",
+    "gripper around",
+    "positioned around",
+    "aligned around",
+    "grasp pose",
+    "grip pose",
+    "gripper aligned",
+    "gripper is around",
+    "at the rim",
+)
+_CENTERED_WORDS = (
+    "centered",
+    "centred",
+    "aligned above",
+    "directly above the cup",
+    "directly above the mug",
+    "directly over the cup",
+    "directly over the mug",
+    "above the rim",
+    "over the rim",
+)
+_ZONE_WORDS = ("coaster", "plate", "skillet", "dustbin", "basket", "bin", "pan", "target")
+_SLIPPED_WORDS = ("slipped", "dropped", "fell out", "fell from", "lost grip", "not holding", "no longer holding", "released unexpectedly")
+_TIPPED_WORDS = ("tipped", "pushed away", "knocked over", "toppled", "fell over", "knocked down", "pushed over")
+_LIFTED_WORDS = ("lifted", "lifting", "holding", "held", "clear of the table", "off the table", "in the air", "raised", "picked up", "off the surface")
+_SEATED_WORDS = ("seated", "touching", "in contact", "contact with", "lowered onto", "touching down")
+_RESTING_WORDS = ("resting", "inside", "placed on", "sitting on", "on the coaster", "on the plate", "in the skillet", "in the dustbin", "in the bin", "in the basket")
+
+
+def _has_any(text: str, words: tuple[str, ...]) -> bool:
+    return any(w in text for w in words)
+
+
 class TaskAdapter:
     name = ""
     env_class = ""
     target_object = ""
     target_zone = ""
     single_arm_ready = True
+    # Natural-language task statement shown to the coding agent (task requirement only).
+    instruction = ""
+    # One-line qualitative success criterion (no tolerances, geometry or strategy hints).
+    success_description = ""
 
     # ---- arm selection ----
     def select_arm(self, env) -> str:  # pragma: no cover - overridden
@@ -69,19 +111,9 @@ class TaskAdapter:
             return False
         return False
 
-    def task_info(self, env, arm: str, state: dict) -> dict:
-        obj0 = np.asarray(state["object_initial_pos"], dtype=float)
-        grasp = state["grasp_anchor"]
-        return {
-            "task": self.name,
-            "arm": arm,
-            "target_object": self.target_object,
-            "target_zone": self.target_zone,
-            "table_z": float(obj0[2]),
-            # EE grasp TCP anchor offset relative to the object's functional-point centre
-            "object_grasp_offset_z": float(grasp.z - obj0[2]),
-            "object_offset_xy": [float(grasp.x - obj0[0]), float(grasp.y - obj0[1])],
-        }
+    def task_info(self, env=None, arm: str = "", state: dict | None = None) -> dict:
+        """Clean agent-visible task_info: task requirement only, no geometry or success hints."""
+        return {"task": self.name, "instruction": self.instruction}
 
 
 def _ee_xyz(env, arm: str) -> np.ndarray:
@@ -101,6 +133,8 @@ class PlaceEmptyCupAdapter(TaskAdapter):
     target_object = "cup"
     target_zone = "coaster"
     single_arm_ready = True
+    instruction = "Pick up the cup and place it on the coaster."
+    success_description = "The task succeeds when the cup is resting on the coaster and the gripper is open."
 
     def select_arm(self, env) -> str:
         # mirrors envs/place_empty_cup.py: right arm when cup.x > 0 else left arm
@@ -146,7 +180,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
         vertical_ok = abs((float(ee[2]) - float(cup_p[2])) - grasp_offset_z) < 0.05
         held_near = float(np.linalg.norm(cup_p[:2] - ee[:2])) < 0.075 and vertical_ok
 
-        if "straddle" in c:
+        if _has_any(c, _STRADDLE_WORDS):
             d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
             dz = abs(float(ee[2] - anchor[2]))
             s_xy = (0.020 - d_xy) / 0.020
@@ -154,16 +188,21 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_open = (gval - 0.3) / 0.7
             score = min(s_xy, s_z, s_open)
             return bool(score > 0), float(score)
-        if "centered" in c:
+        centered = _has_any(c, _CENTERED_WORDS) or (
+            _has_any(c, ("gripper", "fingers", "end effector", "ee"))
+            and _has_any(c, ("above", "over"))
+            and not _has_any(c, _ZONE_WORDS)
+        )
+        if centered:
             d_xy = float(np.hypot(ee[0] - anchor[0], ee[1] - anchor[1]))
             s_xy = (0.012 - d_xy) / 0.012
             s_z = (float(ee[2]) - (anchor[2] + 0.02)) / 0.05
             score = min(s_xy, s_z)
             return bool(score > 0), float(score)
-        if "slipped" in c:
+        if _has_any(c, _SLIPPED_WORDS):
             slipped = bool(state.get("was_lifted", False)) and not held_near
             return bool(slipped), (1.0 if slipped else -1.0)
-        if "tipped" in c or "pushed away" in c:
+        if _has_any(c, _TIPPED_WORDS):
             disp = float(np.hypot(cup_p[0] - init_p[0], cup_p[1] - init_p[1]))
             s_disp = (disp - 0.05) / 0.02
             s_fall = (init_p[2] - 0.03 - cup_p[2]) / 0.02
@@ -171,7 +210,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             if held_near:
                 score = min(score, -1.0)
             return bool(score > 0), float(score)
-        if "lifted" in c or "holding" in c:
+        if _has_any(c, _LIFTED_WORDS):
             dz = float(cup_p[2] - init_p[2])
             score = (dz - 0.02) / 0.02
             if not held_near:
@@ -179,13 +218,13 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             if score > 0:
                 state["was_lifted"] = True
             return bool(score > 0), float(score)
-        if "above" in c:
+        if "above" in c or "over" in c:
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
             s_xy = (0.025 - d_xy) / 0.025
             s_z = (float(cup_p[2]) - (init_p[2] + 0.02)) / 0.03
             score = min(s_xy, s_z)
             return bool(score > 0), float(score)
-        if "seated" in c or "touching" in c:
+        if _has_any(c, _SEATED_WORDS):
             # still held by the gripper, being lowered onto the coaster
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
             s_xy = (0.030 - d_xy) / 0.030
@@ -193,7 +232,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_hi = ((zone.z + 0.03) - float(cup_p[2])) / 0.02
             score = min(s_xy, s_lo, s_hi)
             return bool(score > 0), float(score)
-        if "inside" in c or "resting" in c or "on target" in c or "on the coaster" in c:
+        if _has_any(c, _RESTING_WORDS):
             d_xy = float(np.hypot(cup_p[0] - zone.x, cup_p[1] - zone.y))
             s_xy = (0.035 - d_xy) / 0.035
             s_lo = (float(cup_p[2]) - (zone.z - 0.01)) / 0.02
@@ -201,7 +240,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_rel = 1.0 if gval > 0.6 else -1.0  # released: gripper must be open
             score = min(s_xy, s_lo, s_hi, s_rel)
             return bool(score > 0), float(score)
-        if "success" in c or c in ("complete", "done", "task complete"):
+        if "success" in c or c in ("complete", "done", "task complete") or "task is complete" in c:
             ok = bool(env.check_success())
             return ok, (1.0 if ok else -1.0)
         return None, 0.0
@@ -240,6 +279,8 @@ class PlaceBreadSkilletAdapter(TaskAdapter):
     target_object = "bread"
     target_zone = "skillet"
     single_arm_ready = False
+    instruction = "Put the bread into the skillet."
+    success_description = "The task succeeds when the bread is resting in the skillet."
 
     def select_arm(self, env) -> str:
         return "right" if float(env.bread.get_pose().p[0]) > 0 else "left"
@@ -273,6 +314,8 @@ class PutBottlesDustbinAdapter(TaskAdapter):
     target_object = "bottle"
     target_zone = "dustbin"
     single_arm_ready = False
+    instruction = "Put the bottles into the dustbin."
+    success_description = "The task succeeds when all bottles are resting in the dustbin."
 
     def select_arm(self, env) -> str:
         bottle = env.bottles[0]

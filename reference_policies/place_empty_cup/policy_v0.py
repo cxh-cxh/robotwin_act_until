@@ -1,14 +1,18 @@
-"""G1 naive policy: straight act_until runs, constant speed, no refactoring, no verification micro-motion."""
+"""OPERATOR-ONLY REFERENCE POLICY (pilot baseline/reference; not part of the agent-visible workspace).
+G1 naive policy: straight act_until runs, constant speed, no refactoring, no verification micro-motion."""
 from harness.primitives import PolicyContext
 from harness.schemas import MoveToward, Pose3D, Translate
 
+# Operator-only reference constants measured from the RoboTwin scene geometry (NOT exposed to the coding agent).
+REF_GRASP_OFFSET_Z = 0.2036
+REF_GRASP_OFFSET_X = 0.0405
+REF_GRASP_OFFSET_Y = 0.0
 
 def run_policy(ctx: PolicyContext, task_info: dict) -> None:
     cup = ctx.locate("cup")
     coaster = ctx.locate("coaster")
-    place_z = coaster.z + task_info["object_grasp_offset_z"] + 0.006
-    off_x, off_y = task_info.get("object_offset_xy", [0.0, 0.0])
-    place_x, place_y = coaster.x + off_x, coaster.y + off_y
+    place_z = coaster.z + REF_GRASP_OFFSET_Z + 0.006
+    place_x, place_y = coaster.x + REF_GRASP_OFFSET_X, coaster.y + REF_GRASP_OFFSET_Y
 
     ctx.move_to(cup.to_pose(z_offset=0.10), speed=0.25, phase_name="approach_above_cup")
     ctx.act_until(

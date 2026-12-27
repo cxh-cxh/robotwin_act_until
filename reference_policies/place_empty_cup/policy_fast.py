@@ -1,4 +1,5 @@
-"""G2 bidirectional-refactoring policy tuned for monitor_fast_dual (30 ms, head + wrist).
+"""OPERATOR-ONLY REFERENCE POLICY (pilot baseline/reference; not part of the agent-visible workspace).
+G2 bidirectional-refactoring policy tuned for monitor_fast_dual (30 ms, head + wrist).
 
 Refactoring operators exercised:
   (2) revealing motion: micro-lift 3 cm + require() to turn an ambiguous static contact into a clear lift,
@@ -9,6 +10,10 @@ Refactoring operators exercised:
 from harness.primitives import PolicyContext
 from harness.schemas import Pose3D, Translate
 
+# Operator-only reference constants measured from the RoboTwin scene geometry (NOT exposed to the coding agent).
+REF_GRASP_OFFSET_Z = 0.2036
+REF_GRASP_OFFSET_X = 0.0405
+REF_GRASP_OFFSET_Y = 0.0
 
 def _descend_and_grasp(ctx: PolicyContext, max_dist: float, tag: str) -> bool:
     ctx.act_until(
@@ -28,9 +33,8 @@ def _descend_and_grasp(ctx: PolicyContext, max_dist: float, tag: str) -> bool:
 def run_policy(ctx: PolicyContext, task_info: dict) -> None:
     cup = ctx.locate("cup")
     coaster = ctx.locate("coaster")
-    place_z = coaster.z + task_info["object_grasp_offset_z"] + 0.006
-    off_x, off_y = task_info.get("object_offset_xy", [0.0, 0.0])
-    place_x, place_y = coaster.x + off_x, coaster.y + off_y
+    place_z = coaster.z + REF_GRASP_OFFSET_Z + 0.006
+    place_x, place_y = coaster.x + REF_GRASP_OFFSET_X, coaster.y + REF_GRASP_OFFSET_Y
 
     ctx.move_to(cup.to_pose(z_offset=0.10), speed=0.25, phase_name="approach_above_cup")
     grasped = _descend_and_grasp(ctx, max_dist=0.11, tag="v1")

@@ -221,10 +221,8 @@ class RoboTwinDriver:
         return bool(self.env.check_success())
 
     def get_task_info(self) -> dict:
-        info = self.adapter.task_info(self.env, self.arm, self._gt_state)
-        info["arm"] = self.arm
-        info["single_arm_ready"] = bool(getattr(self.adapter, "single_arm_ready", True))
-        return info
+        # clean agent-visible contract: only {"task", "instruction"} (no geometry / arm / success hints)
+        return self.adapter.task_info(self.env, self.arm, self._gt_state)
 
     # ------------------------------------------------------------------ motion planning / stepping
 

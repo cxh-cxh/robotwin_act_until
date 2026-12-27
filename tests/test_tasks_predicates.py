@@ -71,12 +71,29 @@ def make_adapter_and_state(cup_p=INIT, zone=ZONE, was_lifted=False):
     return adapter, state
 
 
-def test_task_info_exposes_grasp_tcp_to_object_offsets():
+def test_task_info_is_sanitized_to_task_requirement_only():
     adapter, state = make_adapter_and_state()
     info = adapter.task_info(None, "right", state)
-    assert info["object_grasp_offset_z"] == pytest.approx(0.9436 - 0.74)
-    assert info["object_offset_xy"] == pytest.approx([0.3296 - 0.2891, 0.0])
-    assert info["table_z"] == pytest.approx(0.74)
+    assert set(info) == {"task", "instruction"}
+    assert info["task"] == "place_empty_cup"
+    assert info["instruction"] == "Pick up the cup and place it on the coaster."
+    for leaked in ("arm", "table_z", "object_grasp_offset_z", "object_offset_xy", "target_object", "target_zone"):
+        assert leaked not in info
+
+
+def test_generic_natural_language_condition_synonyms_match():
+    adapter, state = make_adapter_and_state()
+    env = FakeEnv(INIT, ZONE, ee=[GRASP.x, GRASP.y, GRASP.z], gval=1.0)
+    assert adapter.evaluate(env, "right", "the gripper is positioned around the cup rim", state)[0] is True
+    env = FakeEnv(INIT, ZONE, ee=[GRASP.x, GRASP.y, GRASP.z + 0.05], gval=1.0)
+    assert adapter.evaluate(env, "right", "gripper is centered over the cup", state)[0] is True
+    env = FakeEnv([0.2886, -0.1732, 0.80], ZONE, ee=[0.2886, -0.1732, 1.0], gval=0.0)
+    assert adapter.evaluate(env, "right", "the cup is lifted off the table", state)[0] is True
+    env = FakeEnv([ZONE.x, ZONE.y, 0.748], ZONE, ee=[ZONE.x + 0.04, ZONE.y, ZONE.z + 0.2036], gval=1.0)
+    assert adapter.evaluate(env, "right", "cup sitting on the coaster", state)[0] is True
+    env = FakeEnv([ZONE.x, ZONE.y, 0.81], ZONE, ee=[ZONE.x + 0.04, ZONE.y, ZONE.z + 0.30], gval=0.0)
+    assert adapter.evaluate(env, "right", "cup is directly above the coaster", state)[0] is True
+    assert adapter.evaluate(env, "right", "the robot is dancing", state) == (None, 0.0)
 
 
 def test_straddle_and_centered_predicates():
