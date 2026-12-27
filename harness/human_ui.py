@@ -56,9 +56,17 @@ def render_screen(frames: dict, until_cond: str = "", abort_cond: Optional[str] 
     try:
         import shutil
 
-        cols = max(32, min(72, shutil.get_terminal_size((80, 24)).columns - 1))
+        term_w, term_h = shutil.get_terminal_size((80, 24))
     except Exception:
-        cols = 56
+        term_w, term_h = 80, 24
+    first = next(iter(frames.values()), None)
+    if first is not None:
+        fh, fw = np.asarray(first).shape[:2]
+        max_img_rows = max(6, term_h - 10)
+        cols = min(72, term_w - 1, int(max_img_rows * 2 * fw / max(fh, 1)))
+    else:
+        cols = min(72, term_w - 1)
+    cols = max(24, cols)
     lines = [
         "\x1b[2J\x1b[H",
         "=== Human monitor — keyboard feedback ===",
