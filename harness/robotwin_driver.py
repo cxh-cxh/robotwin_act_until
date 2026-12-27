@@ -173,6 +173,10 @@ class RoboTwinDriver:
                     self.zone_anchor = self._base_anchor(self.adapter.target_zone)
                     self._gt_state["grasp_anchor"] = self.grasp_anchor
                     self._gt_state["zone_anchor"] = self.zone_anchor
+                    # the scripted relocation is the object's new nominal position: re-baseline it
+                    moved = self.adapter.get_actor(self.env, self.adapter.target_object)
+                    self._gt_state["object_initial_pos"] = np.asarray(moved.get_pose().p, dtype=float).copy()
+                    self._gt_state["object_initial_z"] = float(self._gt_state["object_initial_pos"][2])
 
     # ------------------------------------------------------------------ perception
 

@@ -17,13 +17,15 @@ def _visible_align_and_grasp(ctx: PolicyContext, suffix: str) -> bool:
     # (1) stay 5 cm above the grasp height: from here the head camera still resolves the rim
     ctx.move_relative(dz=-0.05, speed=0.10, phase_name=f"pre_descend_visible_height_{suffix}")
     # (4)+(1) re-center using the scalar p_complete signal visible to the degraded head-only monitor
-    ctx.nudge_until(
+    nudge = ctx.nudge_until(
         "gripper centered directly above mug rim",
         step_m=0.012,
         max_steps=8,
         phase_name=f"visual_nudge_head_{suffix}",
     )
-    ctx.act_until(
+    if nudge.stopped_by != "complete":
+        return False
+    descend = ctx.act_until(
         Translate(axis="down", max_dist=0.08),
         until="gripper fingers straddle mug rim",
         abort_if="mug tipped over or pushed away",
@@ -32,6 +34,8 @@ def _visible_align_and_grasp(ctx: PolicyContext, suffix: str) -> bool:
         timeout_s=6.0,
         phase_name=f"descend_to_grasp_{suffix}",
     )
+    if descend.stopped_by == "abort":
+        return False
     ctx.set_gripper(0.0, phase_name=f"close_gripper_{suffix}")
     ctx.move_relative(dz=0.03, speed=0.05, phase_name=f"micro_lift_reveal_{suffix}")
     return ctx.require("cup is lifted clear of the table", phase_name=f"verify_lift_{suffix}")

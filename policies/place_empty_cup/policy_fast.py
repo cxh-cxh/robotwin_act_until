@@ -35,16 +35,24 @@ def run_policy(ctx: PolicyContext, task_info: dict) -> None:
     ctx.move_to(cup.to_pose(z_offset=0.10), speed=0.25, phase_name="approach_above_cup")
     grasped = _descend_and_grasp(ctx, max_dist=0.11, tag="v1")
     if not grasped:
-        # static contact looked ambiguous / grasp missed: retreat, visually re-center, retry once
+        # static contact looked ambiguous / grasp missed (or object relocated): retreat, re-perceive,
+        # visually re-center, retry once
         ctx.move_relative(dz=0.10, speed=0.12, phase_name="retreat_after_miss")
         ctx.set_gripper(1.0, phase_name="reopen_gripper")
-        ctx.nudge_until(
+        cup = ctx.locate("cup")
+        ctx.move_to(cup.to_pose(z_offset=0.03), speed=0.20, phase_name="reapproach_after_miss")
+        nudge = ctx.nudge_until(
             "gripper centered directly above mug rim",
             step_m=0.015,
             max_steps=8,
             phase_name="visual_nudge",
         )
-        grasped = _descend_and_grasp(ctx, max_dist=0.13, tag="retry")
+        if nudge.stopped_by == "complete":
+            grasped = _descend_and_grasp(ctx, max_dist=0.13, tag="retry")
+        else:
+            # nudge may have drifted; descend at the re-perceived anchor anyway and verify by lifting
+            ctx.move_relative(dz=0.07, speed=0.15, phase_name="recenter_after_nudge")
+            grasped = _descend_and_grasp(ctx, max_dist=0.13, tag="retry")
         if not grasped:
             return
 
