@@ -23,11 +23,11 @@ def run_policy(ctx: PolicyContext, task_info: dict) -> None:
     cup = ctx.locate("cup")
     ctx.move_to(cup.to_pose(z_offset=0.10), speed=0.25, phase_name="approach_above_cup")
     ctx.act_until(
-        Translate(axis="down", max_dist=0.11),
+        Translate(axis="down", max_dist=0.13),
         until="the gripper fingers are around the cup rim",
         abort_if="the cup has tipped over or been pushed away",
         speed=0.06,
-        speed_profile="fast_then_slow",
+        speed_profile="constant",
         timeout_s=8.0,
         phase_name="human_descend_to_grasp",
     )

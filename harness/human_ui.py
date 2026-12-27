@@ -53,6 +53,12 @@ def parse_key_byte(ch: bytes) -> Optional[MonitorStatus]:
 
 
 def render_screen(frames: dict, until_cond: str = "", abort_cond: Optional[str] = None) -> str:
+    try:
+        import shutil
+
+        cols = max(32, min(72, shutil.get_terminal_size((80, 24)).columns - 1))
+    except Exception:
+        cols = 56
     lines = [
         "\x1b[2J\x1b[H",
         "=== Human monitor — keyboard feedback ===",
@@ -62,7 +68,7 @@ def render_screen(frames: dict, until_cond: str = "", abort_cond: Optional[str] 
     for name, frame in frames.items():
         f = np.asarray(frame)
         lines.append(f"--- view: {name} ({f.shape[1]}x{f.shape[0]}) ---")
-        lines.extend(render_ansi_frame(f))
+        lines.extend(render_ansi_frame(f, cols=cols))
     lines.append("")
     lines.append("Keys: [Space] Continue   [Enter] Complete   [Esc] Abort   [u] Unknown   (Ctrl-C quit)")
     lines.append("> ")
