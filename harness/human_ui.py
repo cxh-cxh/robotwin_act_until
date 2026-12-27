@@ -7,6 +7,7 @@ Requires an interactive terminal (run inside a normal terminal / tmux / `ssh -t`
 """
 from __future__ import annotations
 
+import os
 import sys
 from typing import Optional
 
@@ -54,18 +55,16 @@ def parse_key_byte(ch: bytes) -> Optional[MonitorStatus]:
 
 def render_screen(frames: dict, until_cond: str = "", abort_cond: Optional[str] = None) -> str:
     try:
-        import shutil
-
-        term_w, term_h = shutil.get_terminal_size((80, 24))
+        term_w, term_h = os.get_terminal_size(sys.stdout.fileno())
     except Exception:
         term_w, term_h = 80, 24
     first = next(iter(frames.values()), None)
     if first is not None:
         fh, fw = np.asarray(first).shape[:2]
         max_img_rows = max(6, term_h - 10)
-        cols = min(72, term_w - 1, int(max_img_rows * 2 * fw / max(fh, 1)))
+        cols = min(56, term_w - 1, int(max_img_rows * 2 * fw / max(fh, 1)))
     else:
-        cols = min(72, term_w - 1)
+        cols = min(56, term_w - 1)
     cols = max(24, cols)
     lines = [
         "\x1b[2J\x1b[H",
@@ -78,7 +77,8 @@ def render_screen(frames: dict, until_cond: str = "", abort_cond: Optional[str] 
         lines.append(f"--- view: {name} ({f.shape[1]}x{f.shape[0]}) ---")
         lines.extend(render_ansi_frame(f, cols=cols))
     lines.append("")
-    lines.append("Keys: [Space] Continue   [Enter] Complete   [Esc] Abort   [u] Unknown   (Ctrl-C quit)")
+    lines.append("Keys: [Space] Continue   [Enter] Complete")
+    lines.append("      [Esc] Abort      [u] Unknown   (Ctrl-C quit)")
     lines.append("> ")
     return "\n".join(lines)
 

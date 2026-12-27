@@ -38,7 +38,7 @@ def test_render_screen_shows_conditions_and_view_names():
     assert "gripper around the cup rim" in screen
     assert "cup tipped over" in screen
     assert "head_camera (320x240)" in screen
-    assert "[Space] Continue" in screen and "[Enter] Complete" in screen and "[Esc] Abort" in screen
+    assert "[Space] Continue" in screen and "[Enter] Complete" in screen and "[Esc] Abort" in screen and "Unknown" in screen
 
 
 def test_terminal_human_query_requires_a_tty(monkeypatch):
