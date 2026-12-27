@@ -1,6 +1,7 @@
-"""Operator demo: a human-monitored act_until descent with keyboard feedback in the terminal.
+"""Operator demo: a human-monitored act_until descent with keyboard/mouse feedback in a standalone GUI window.
 
-Run in an interactive terminal on agilex-1 (NOT through a non-interactive command runner):
+The window merges RoboTwin's live 3-camera monitor (HEAD CAMERA / LEFT WRIST / RIGHT WRIST) with the human
+feedback panel (conditions + verdict buttons). Run from any shell on agilex-1:
 
   source ~/miniconda3/etc/profile.d/conda.sh && conda activate RoboTwin
   cd /home/agilex/robotwin_act_until
@@ -11,8 +12,7 @@ Run in an interactive terminal on agilex-1 (NOT through a non-interactive comman
       --perceive configs/perceive_nominal.yaml \
       --seed 0 --exp-id human_demo --no-video
 
-Each prompt shows the current head-camera frame + the monitor conditions:
-  Space = Continue    Enter = Complete    Esc = Abort    u = Unknown
+Controls: Space = Continue, Enter = Complete, Esc = Abort, U = Unknown (or click the buttons).
 The verdict is delivered after the configured 200 ms virtual latency, so overshoot/braking still apply.
 """
 from harness.primitives import PolicyContext

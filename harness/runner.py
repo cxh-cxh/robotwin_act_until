@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import traceback
 from dataclasses import replace
@@ -90,7 +91,7 @@ def format_matrix_table(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def make_backend(monitor_cfg: MonitorConfig, driver: Any, seed: int):
+def make_backend(monitor_cfg: MonitorConfig, driver: Any, seed: int, human_input_fn: Any = None):
     backend_name = str(monitor_cfg.backend or "vlm").lower()
     extra = monitor_cfg.extra or {}
     if backend_name == "sim_oracle":
@@ -111,7 +112,7 @@ def make_backend(monitor_cfg: MonitorConfig, driver: Any, seed: int):
         )
         return VLMMonitor(monitor_cfg, probe)
     if backend_name == "human":
-        return HumanMonitor(monitor_cfg)
+        return HumanMonitor(monitor_cfg, input_fn=human_input_fn)
     raise ValueError(f"unknown monitor backend: {monitor_cfg.backend!r}")
 
 
@@ -174,11 +175,32 @@ def run_episode(
     robotwin_seed = 100000 * (1 + int(seed))
     if verbose:
         print(f"[runner] setup {task} seed={seed} (robotwin_seed={robotwin_seed}) arm=auto ...")
-    env, _ = build_task_env(task, robotwin_seed, config_name=task_config, root=robotwin_root)
+    backend_name = str(monitor_cfg.backend or "vlm").lower()
+    gui = None
+    prev_camera_monitor = os.environ.get("ROBOTWIN_CAMERA_MONITOR")
+    if backend_name == "human":
+        # disable RoboTwin's own 3-camera window; the merged 3-camera + feedback window is installed below
+        os.environ["ROBOTWIN_CAMERA_MONITOR"] = "0"
+    try:
+        env, _ = build_task_env(task, robotwin_seed, config_name=task_config, root=robotwin_root)
+    finally:
+        if backend_name == "human":
+            if prev_camera_monitor is None:
+                os.environ.pop("ROBOTWIN_CAMERA_MONITOR", None)
+            else:
+                os.environ["ROBOTWIN_CAMERA_MONITOR"] = prev_camera_monitor
     driver = RoboTwinDriver(env, adapter, perceive_cfg=perceive_cfg, seed=seed)
     meta["arm"] = driver.arm
     recorder = TelemetryRecorder(str(out_dir), meta=meta, monitor_cfg=monitor_cfg, video=video)
-    backend = make_backend(monitor_cfg, driver, seed)
+    if backend_name == "human":
+        from .gui_monitor import HumanFeedbackWindow
+
+        gui = HumanFeedbackWindow(visible_cameras=monitor_cfg.cameras, latency_ms=monitor_cfg.latency_ms)
+        env._camera_monitor = gui  # receives the live 3-camera frames from _refresh_camera_monitor()
+        env._monitor_captured = False
+    backend = make_backend(
+        monitor_cfg, driver, seed, human_input_fn=(gui.wait_for_decision if gui is not None else None)
+    )
     channel = DelayedMonitorChannel(backend, monitor_cfg)
     ctx = PolicyContext(driver, channel, recorder)
     task_info = driver.get_task_info()
@@ -197,6 +219,8 @@ def run_episode(
         if strict:
             recorder.finish(success=False, extra={"episode_status": "policy_error", "error": error})
             driver.close()
+            if gui is not None:
+                gui.close()
             raise
     extra = {
         "episode_status": "ok" if error is None else "policy_error",
@@ -208,6 +232,8 @@ def run_episode(
     }
     recorder.finish(success=success, extra=extra)
     driver.close()
+    if gui is not None:
+        gui.close()
     summary = {
         "task": task,
         "exp_id": exp_id,
