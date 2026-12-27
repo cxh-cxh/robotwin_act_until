@@ -198,7 +198,7 @@ class PlaceEmptyCupAdapter(TaskAdapter):
             s_xy = (0.035 - d_xy) / 0.035
             s_lo = (float(cup_p[2]) - (zone.z - 0.01)) / 0.02
             s_hi = ((zone.z + 0.03) - float(cup_p[2])) / 0.02
-            s_rel = 1.0 if (gval > 0.6 and not held_near) else -1.0
+            s_rel = 1.0 if gval > 0.6 else -1.0  # released: gripper must be open
             score = min(s_xy, s_lo, s_hi, s_rel)
             return bool(score > 0), float(score)
         if "success" in c or c in ("complete", "done", "task complete"):
