@@ -102,3 +102,140 @@ def test_vision_runner_refuses_ground_truth_oracle_monitor(tmp_path):
             video=False,
             verbose=False,
         )
+
+
+def _setup_fake_human_episode(tmp_path, monkeypatch, *, start_ok: bool):
+    import numpy as np
+    import harness.gui_monitor as gui_mod
+    import harness.robotwin_driver as driver_mod
+    import harness.robotwin_env as env_mod
+
+    policy = tmp_path / "p.py"
+    policy.write_text(
+        "from harness.primitives import PolicyContext\n\n"
+        "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    monitor = tmp_path / "m.yaml"
+    monitor.write_text(
+        "name: human_head\nlatency_ms: 200\nsample_interval_ms: 250\n"
+        "cameras: [head_camera]\nbackend: human\n",
+        encoding="utf-8",
+    )
+
+    class _FakeEnv:
+        _camera_monitor = None
+        _monitor_captured = False
+
+    class _FakeDriver:
+        def __init__(self, env, adapter, perceive_cfg=None, seed=0, vision_only=True):
+            self.arm = None
+            self.now = 0.0
+            self.dt_sim = 0.01
+            self.perturbation_log = []
+
+        def capture_frame(self, camera="head_camera"):
+            return None
+
+        def render_frames(self):
+            return {"head_camera": np.zeros((16, 16, 3), dtype=np.uint8)}
+
+        def select_arm(self, arm):
+            self.arm = arm
+
+        def get_arm(self):
+            return self.arm
+
+        def get_ee_pose(self):
+            return None
+
+        def plan_motion(self, *a, **kw):
+            return None
+
+        def advance(self, *a, **kw):
+            return None
+
+        def brake(self, *a, **kw):
+            return None
+
+        def hold(self, *a, **kw):
+            return None
+
+        def set_gripper(self, *a, **kw):
+            return None
+
+        def get_task_info(self):
+            return {"task": "place_empty_cup", "instruction": "pick", "target": "cup", "receptacle": "coaster"}
+
+        def task_success(self):
+            return False
+
+        def close(self):
+            pass
+
+    class _FakeGui:
+        def __init__(self, **kwargs):
+            self.closed = False
+
+        def wait_for_start(self):
+            return start_ok
+
+        def wait_for_decision(self, *args, **kwargs):
+            return None
+
+        def clear_pending(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(env_mod, "build_task_env", lambda *a, **kw: (_FakeEnv(), None))
+    monkeypatch.setattr(driver_mod, "RoboTwinDriver", _FakeDriver)
+    monkeypatch.setattr(gui_mod, "HumanFeedbackWindow", _FakeGui)
+    return policy, monitor
+
+
+def test_run_episode_ready_gate_prints_marker_and_marks_ready_aborted(tmp_path, monkeypatch, capsys):
+    policy, monitor = _setup_fake_human_episode(tmp_path, monkeypatch, start_ok=False)
+    summary = run_episode(
+        task="place_empty_cup",
+        policy_path=str(policy),
+        monitor_path=str(monitor),
+        perceive_path=None,
+        seed=1,
+        exp_id="test_ready",
+        runs_root=str(tmp_path / "runs"),
+        video=False,
+        verbose=False,
+        human_ready_gate=True,
+    )
+    out = capsys.readouterr().out
+    assert "[runner] READY exp_id=test_ready" in out
+    meta = json.loads((tmp_path / "runs" / "place_empty_cup" / "test_ready" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["started"] is False
+    assert meta["episode_status"] == "ready_aborted"
+    assert meta["task_success"] is False
+    assert meta["error"] is None
+    assert summary["num_phases"] == 0
+
+
+def test_run_episode_ready_gate_started_true_preserves_ok_status(tmp_path, monkeypatch, capsys):
+    policy, monitor = _setup_fake_human_episode(tmp_path, monkeypatch, start_ok=True)
+    run_episode(
+        task="place_empty_cup",
+        policy_path=str(policy),
+        monitor_path=str(monitor),
+        perceive_path=None,
+        seed=1,
+        exp_id="test_ok",
+        runs_root=str(tmp_path / "runs"),
+        video=False,
+        verbose=False,
+        human_ready_gate=True,
+    )
+    out = capsys.readouterr().out
+    assert "[runner] READY exp_id=test_ok" in out
+    meta = json.loads((tmp_path / "runs" / "place_empty_cup" / "test_ok" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["started"] is True
+    assert meta["episode_status"] == "ok"

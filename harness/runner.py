@@ -91,7 +91,7 @@ def format_matrix_table(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def make_backend(monitor_cfg: MonitorConfig, driver: Any, seed: int, human_input_fn: Any = None):
+def make_backend(monitor_cfg: MonitorConfig, driver: Any, seed: int, human_input_fn: Any = None, *, human_window=None):
     backend_name = str(monitor_cfg.backend or "vlm").lower()
     extra = monitor_cfg.extra or {}
     if backend_name == "sim_oracle":
@@ -112,6 +112,11 @@ def make_backend(monitor_cfg: MonitorConfig, driver: Any, seed: int, human_input
         )
         return VLMMonitor(monitor_cfg, probe)
     if backend_name == "human":
+        if human_window is not None:
+            return HumanMonitor(
+                monitor_cfg, human_window.wait_for_decision,
+                milestone_input_fn=human_window.wait_for_decision, clear_pending=human_window.clear_pending,
+            )
         return HumanMonitor(monitor_cfg, input_fn=human_input_fn)
     raise ValueError(f"unknown monitor backend: {monitor_cfg.backend!r}")
 
@@ -219,11 +224,9 @@ def run_episode(
         env._camera_monitor = gui  # receives the live 3-camera frames from _refresh_camera_monitor()
         env._monitor_captured = False
         driver.render_frames()  # prime the 3-camera window with the initial frames
-    backend = make_backend(
-        monitor_cfg, driver, seed, human_input_fn=(gui.wait_for_decision if gui is not None else None)
-    )
+    backend = make_backend(monitor_cfg, driver, seed, human_window=gui)
     channel = DelayedMonitorChannel(backend, monitor_cfg)
-    ctx = PolicyContext(driver, channel, recorder)
+    ctx = PolicyContext(driver, channel, recorder, perceive_cfg=perceive_cfg)
     task_info = driver.get_task_info()
     module = load_policy(policy_path)
 
@@ -231,6 +234,7 @@ def run_episode(
     success = False
     start_ok = True
     if gui is not None and human_ready_gate:
+        print(f"[runner] READY exp_id={exp_id}", flush=True)
         start_ok = gui.wait_for_start()
     try:
         if start_ok:
@@ -250,8 +254,10 @@ def run_episode(
     final_ee = None
     if driver.arm is not None:
         final_ee = driver.get_ee_pose().to_list()
+    episode_status = "ready_aborted" if not start_ok else ("ok" if error is None else "policy_error")
     extra = {
-        "episode_status": "ok" if error is None else "policy_error",
+        "started": bool(start_ok),
+        "episode_status": episode_status,
         "error": error,
         "arm": driver.arm,
         "episode_time_s": round(float(driver.now), 4),
