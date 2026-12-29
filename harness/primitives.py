@@ -8,10 +8,12 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .monitor_runtime import DelayedMonitorChannel
+from .perceive import CoarsePerception as _CoarsePerception
 from .schemas import (
     ActResult,
     Anchor3D,
     CameraFrame,
+    CoarseAnchor,
     MonitorReading,
     MonitorStatus,
     MotionSpec,
@@ -28,7 +30,13 @@ class PolicyValidationError(ValueError):
 # --- AST gate -----------------------------------------------------------------------------
 
 FORBIDDEN_MODULE_ROOTS = {
-    # learned-model / heavy 3D runtimes: not needed for RGB-D vision policies and hard to sandbox
+    # Pixels and model inference belong to the frozen perception infrastructure.
+    "cv2",
+    "PIL",
+    "Pillow",
+    "scipy",
+    "skimage",
+    "imageio",
     "torch",
     "torchvision",
     "tensorflow",
@@ -52,8 +60,7 @@ FORBIDDEN_MODULE_ROOTS = {
     "httpx",
     "urllib",
 }
-# Pure-vision libraries are allowed for RGB-D perception code inside policies:
-# e.g. cv2, PIL/Pillow, scipy, skimage, numpy, math.
+POLICY_HARNESS_MODULES = {"harness.primitives", "harness.schemas"}
 
 FORBIDDEN_CALLS = {
     "open",
@@ -85,18 +92,20 @@ def validate_policy_source(path: str) -> None:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 root = alias.name.split(".")[0]
-                if root in FORBIDDEN_MODULE_ROOTS:
+                if root in FORBIDDEN_MODULE_ROOTS or (root == "harness" and alias.name not in POLICY_HARNESS_MODULES):
                     raise PolicyValidationError(
                         f"line {node.lineno}: forbidden import {alias.name!r} (vision/ML/IO modules are blocked)"
                     )
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
             root = module.split(".")[0]
-            if root in FORBIDDEN_MODULE_ROOTS:
+            if node.level or root in FORBIDDEN_MODULE_ROOTS or (root == "harness" and module not in POLICY_HARNESS_MODULES):
                 raise PolicyValidationError(
                     f"line {node.lineno}: forbidden import from {module!r} (vision/ML/IO modules are blocked)"
                 )
         elif isinstance(node, ast.Attribute):
+            if node.attr == "get_camera_frame":
+                raise PolicyValidationError(f"line {node.lineno}: use semantic locate() instead of raw camera frames")
             if node.attr.startswith("_"):
                 raise PolicyValidationError(
                     f"line {node.lineno}: private attribute access {node.attr!r} is forbidden"
@@ -210,6 +219,7 @@ class _BasePolicyContext:
         self._channel = channel
         self._recorder = recorder if recorder is not None else _NullRecorder()
         self._slow_factor = float(slow_factor)
+        self._last_render_time = -math.inf
 
     # ---- robot proprioception ----
 
@@ -223,11 +233,22 @@ class _BasePolicyContext:
         self._recorder.begin_phase(pid, phase_name, kind, until=until, abort_if=abort_if)
         return pid
 
+    def _render_frames(self):
+        frames = self._driver.render_frames()
+        self._last_render_time = self._driver.now
+        return frames
+
+    def _observe(self, pid: int, speed: float, *, fresh: bool = False, periodic: bool = False) -> None:
+        now = self._driver.now
+        refresh = fresh or (periodic and now - self._last_render_time >= 0.10 - 1e-9)
+        obs = self._channel.visible(self._render_frames()) if refresh else None
+        self._recorder.observe(pid, now, self._driver.get_ee_pose(), speed, frames=obs)
+
     def _drive_to_end(self, pid: int, handle: Any, t0: float, max_duration_s: float = 60.0) -> tuple[bool, Optional[str]]:
         dt = self._driver.dt_sim
         while True:
             outcome = self._driver.advance(handle, dt)
-            self._recorder.observe(pid, self._driver.now, self._driver.get_ee_pose(), outcome.speed)
+            self._observe(pid, outcome.speed, periodic=True)
             if outcome.blocked:
                 return False, outcome.blocked
             if outcome.done:
@@ -240,9 +261,11 @@ class _BasePolicyContext:
         pid = self._begin_phase(name, "move")
         t0 = self._driver.now
         start_pose = self._driver.get_ee_pose()
+        self._observe(pid, 0.0, fresh=True)
         handle = self._driver.plan_motion(MoveToward(pose), speed, "constant", self._slow_factor)
         max_duration = max(15.0, 3.0 * float(getattr(handle, "estimated_duration_s", 5.0)) + 5.0)
         ok, blocked = self._drive_to_end(pid, handle, t0, max_duration)
+        self._observe(pid, 0.0, fresh=True)
         self._recorder.mark(pid, "settled")
         final_pose = self._driver.get_ee_pose()
         self._recorder.end_phase(
@@ -274,9 +297,9 @@ class _BasePolicyContext:
         name = phase_name or "set_gripper"
         pid = self._begin_phase(name, "gripper")
         t0 = self._driver.now
-        trace = self._driver.set_gripper(float(open_ratio))
-        if trace:
-            self._recorder.observe_trace(pid, trace)
+        self._observe(pid, 0.0, fresh=True)
+        self._driver.set_gripper(float(open_ratio), on_step=lambda: self._observe(pid, 0.0, periodic=True))
+        self._observe(pid, 0.0, fresh=True)
         self._recorder.mark(pid, "settled")
         self._recorder.end_phase(
             pid,
@@ -293,7 +316,7 @@ class _BasePolicyContext:
     def _sample_if_due(self, pid: int, until: str, abort_if: Optional[str], speed: float) -> Optional[MonitorReading]:
         if not self._channel.sample_due(self._driver.now):
             return None
-        frames = self._driver.render_frames()
+        frames = self._render_frames()
         obs = self._channel.visible(frames)
         reading = self._channel.maybe_sample(self._driver.now, frames, until, abort_if, obs=obs)
         if reading is not None:
@@ -342,7 +365,7 @@ class _BasePolicyContext:
                 break
             outcome = self._driver.advance(handle, dt)
             last_speed = outcome.speed
-            self._recorder.observe(pid, self._driver.now, self._driver.get_ee_pose(), outcome.speed)
+            self._observe(pid, outcome.speed, periodic=not self._channel.sample_due(self._driver.now))
             if outcome.blocked:
                 stopped_by = outcome.blocked
                 break
@@ -353,6 +376,7 @@ class _BasePolicyContext:
 
         trigger_pose = self._driver.get_ee_pose()
         if stopped_by in ("complete", "abort") and trigger_reading is not None:
+            self._observe(pid, last_speed, fresh=True)
             self._recorder.mark(pid, "trigger", status=stopped_by, sample_time_s=trigger_reading.sample_time_s)
             braked = self._driver.brake(handle, last_speed)
             final_pose = braked.final_pose
@@ -362,6 +386,7 @@ class _BasePolicyContext:
         else:
             final_pose = trigger_pose
             overshoot = 0.0
+        self._observe(pid, 0.0, fresh=True)
         self._recorder.mark(pid, "settled")
 
         elapsed = self._driver.now - t0
@@ -415,19 +440,20 @@ class _BasePolicyContext:
         pid = self._begin_phase(name, "check", until=condition)
         t0 = self._driver.now
         dt = self._driver.dt_sim
-        frames = self._driver.render_frames()
+        frames = self._render_frames()
         obs = self._channel.visible(frames)
-        reading = self._channel.maybe_sample(t0, frames, condition, None, obs=obs)
+        reading = self._channel.maybe_sample(t0, frames, condition, None, obs=obs, milestone=True)
         if reading is None:
             raise RuntimeError("delayed monitor channel refused a sample at phase start")
         self._recorder.record_sample(pid, reading, frames=obs)
         self._recorder.observe(pid, t0, self._driver.get_ee_pose(), 0.0, frames=obs)
         while self._driver.now + 1e-9 < reading.deliver_time_s:
             self._driver.hold(dt)
-            self._recorder.observe(pid, self._driver.now, self._driver.get_ee_pose(), 0.0)
+            self._observe(pid, 0.0, periodic=True)
         for delivered in self._channel.poll(self._driver.now):
             self._recorder.record_delivery(pid, delivered)
             self._recorder.observe(pid, self._driver.now, self._driver.get_ee_pose(), 0.0)
+        self._observe(pid, 0.0, fresh=True)
         self._recorder.mark(pid, "settled")
         elapsed = self._driver.now - t0
         self._recorder.end_phase(
@@ -575,6 +601,7 @@ class _VisionBackendFacade:
 
     def __init__(self, driver: Any):
         self._capture_frame = driver.capture_frame
+        self._render_frames = driver.render_frames
         self._select_arm = driver.select_arm
         self._get_arm = driver.get_arm
         self._get_ee_pose = driver.get_ee_pose
@@ -596,6 +623,9 @@ class _VisionBackendFacade:
 
     def capture_frame(self, camera: str = "head_camera") -> CameraFrame:
         return self._capture_frame(camera)
+
+    def render_frames(self):
+        return self._render_frames()
 
     def select_arm(self, arm: str) -> None:
         return self._select_arm(arm)
@@ -625,8 +655,7 @@ class _VisionBackendFacade:
 class PolicyContext(_BasePolicyContext):
     """Vision-only API surface exposed to agent-authored `policy_v{k}.py` programs.
 
-    Perception is RGB-D cameras + camera calibration only; there is intentionally no locate() / object
-    pose / functional-point / grasp-pose helper on this class.
+    Perception exposes coarse RGB-D anchors; frame capture stays inside the harness.
     """
 
     def __init__(
@@ -635,12 +664,22 @@ class PolicyContext(_BasePolicyContext):
         channel: DelayedMonitorChannel,
         recorder: Any = None,
         slow_factor: float = 0.25,
+        *,
+        perceive_cfg: Optional[dict] = None,
     ):
         super().__init__(_VisionBackendFacade(driver), channel, recorder, slow_factor)
+        self._perception = _CoarsePerception(
+            self._driver.capture_frame, perceive_cfg, recorder, now=lambda: self._driver.now,
+        )
 
-    def get_camera_frame(self, camera: str = "head_camera") -> CameraFrame:
-        """Capture a fresh RGB-D observation + camera calibration from `camera` at the current time."""
-        return self._driver.capture_frame(camera)
+    def locate(self, query: str, camera: str = "auto") -> Optional[CoarseAnchor]:
+        return self._perception.locate(query, camera)
+
+    def locate_all(self, query: str, camera: str = "auto") -> list[CoarseAnchor]:
+        return self._perception.locate_all(query, camera)
+
+    def locate_objects(self, camera: str = "auto") -> list[CoarseAnchor]:
+        return self._perception.locate_objects(camera)
 
     def select_arm(self, arm: str) -> None:
         """Select the active arm ('left' or 'right'); call before get_ee_pose()/motion primitives."""

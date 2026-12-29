@@ -71,12 +71,13 @@ def make_adapter_and_state(cup_p=INIT, zone=ZONE, was_lifted=False):
     return adapter, state
 
 
-def test_task_info_is_sanitized_to_task_requirement_only():
+def test_task_info_is_sanitized_to_task_requirement_and_semantic_slots():
     adapter, state = make_adapter_and_state()
     info = adapter.task_info(None, "right", state)
-    assert set(info) == {"task", "instruction"}
+    assert set(info) == {"task", "instruction", "target", "receptacle"}
     assert info["task"] == "place_empty_cup"
     assert info["instruction"] == "Pick up the cup and place it on the coaster."
+    assert info["target"] == "cup" and info["receptacle"] == "coaster"
     for leaked in ("arm", "table_z", "object_grasp_offset_z", "object_offset_xy", "target_object", "target_zone"):
         assert leaked not in info
 

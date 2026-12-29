@@ -118,8 +118,11 @@ class TaskAdapter:
         return False
 
     def task_info(self, env=None, arm: str = "", state: dict | None = None) -> dict:
-        """Clean agent-visible task_info: task requirement only, no geometry or success hints."""
-        return {"task": self.name, "instruction": self.instruction}
+        """Agent-visible instruction and semantic slots; never reads scene state."""
+        return {
+            "task": self.name, "instruction": self.instruction,
+            "target": self.target_object, "receptacle": self.target_zone,
+        }
 
 
 def _ee_xyz(env, arm: str) -> np.ndarray:

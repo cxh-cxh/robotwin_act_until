@@ -1,4 +1,7 @@
 import re
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -12,6 +15,7 @@ from harness.agent_workspace import (
     write_agent_workspace,
 )
 from harness.primitives import load_policy, validate_policy_source
+from harness.schemas import Pose3D
 
 
 def test_write_agent_workspace_files_and_initial_frame(tmp_path):
@@ -44,24 +48,24 @@ def test_skeleton_is_blank_valid_policy_without_strategy(tmp_path):
     assert callable(module.run_policy)
     src = path.read_text(encoding="utf-8")
     assert "pass" in src
-    assert "ctx.get_camera_frame(" in src and "ctx.select_arm(" in src
+    assert "ctx.locate(" in src and "ctx.select_arm(" in src
     # no empirical strategy/hint leakage in the skeleton
-    for banned in ("0.0405", "0.2036", "fast_then_slow", "micro_lift", "fast_then", "retry", "locate("):
+    for banned in ("0.0405", "0.2036", "fast_then_slow", "micro_lift", "fast_then", "retry", "get_camera_frame("):
         assert banned not in src
 
 
 def test_api_reference_is_generic_and_leaks_no_task_hints():
     lower = API_MD.lower()
     # required generic vision-only interface content
-    for token in ("get_camera_frame(", "select_arm(", "get_arm(", "get_ee_pose(", "CameraFrame",
-                  "depth_m", "world_points", "intrinsic", "extrinsic_cv", "move_to(", "move_relative(",
-                  "set_gripper(", "act_until(", "check(", "require(", "nudge_until(", "run_policy",
+    for token in ("locate(", "locate_all(", "locate_objects(", "select_arm(", "get_arm(", "get_ee_pose(",
+                  "CoarseAnchor", "valid_depth_ratio", "Pose3D.top_down", "move_to(", "move_relative(",
+                  "set_gripper(", "act_until(", "check(", "require(", "run_policy",
                   "MonitorReading", "ActResult", "fast_then_slow", "task_info", "telemetry.json",
                   "video_hud.mp4"):
         assert token.lower() in lower, token
     # ground-truth simulator helpers must not be advertised to the coding agent
-    for forbidden in ("locate(", "choose_grasp_pose", "get_functional_point", "env.cup", "env.coaster",
-                      "actor pose", "object pose"):
+    for forbidden in ("get_camera_frame(", "CameraFrame", "nudge_until(", "choose_grasp_pose",
+                      "get_functional_point", "env.cup", "env.coaster", "actor pose", "object pose"):
         assert forbidden.lower() not in lower, forbidden
     # no task-specific objects, predicate vocabulary, geometry offsets or strategy advice
     for word in ("cup", "mug", "coaster", "plate", "skillet", "bread", "bottle", "dustbin", "straddle",
@@ -77,3 +81,23 @@ def test_render_task_md_contains_no_geometry_or_offsets():
     assert "Pick up the cup and place it on the coaster." in md
     assert "seed 3" in md and "320x240" in md
     assert "0.0405" not in md and "0.2036" not in md and "offset" not in md.lower()
+
+
+def test_v1_binds_semantic_slots_and_does_not_release_on_lowering_abort():
+    root = Path(__file__).resolve().parent.parent
+    source = root / "agent_workspace/place_empty_cup/policy_v1.py"
+    snapshot = root / "iterations/place_empty_cup/round_01/policy_v1.py"
+    assert source.read_bytes() == snapshot.read_bytes()
+    policy = load_policy(str(source))
+    ctx = Mock()
+    ctx.locate.side_effect = [
+        SimpleNamespace(center=(-0.1, 0.0, 0.80), top_z=0.82),
+        SimpleNamespace(center=(0.1, 0.0, 0.74), top_z=0.74),
+    ]
+    ctx.get_ee_pose.return_value = Pose3D.top_down(0, 0, 1.0)
+    ctx.act_until.side_effect = [SimpleNamespace(stopped_by="complete"), SimpleNamespace(stopped_by="abort")]
+    policy.run_policy(ctx, {"target": "block", "receptacle": "tray"})
+    assert [call.args for call in ctx.locate.call_args_list] == [("block",), ("tray",)]
+    assert [call.args[0] for call in ctx.set_gripper.call_args_list] == [0.0]
+    assert "block" in ctx.act_until.call_args_list[0].kwargs["until"]
+    assert "tray" in ctx.act_until.call_args_list[1].kwargs["until"]

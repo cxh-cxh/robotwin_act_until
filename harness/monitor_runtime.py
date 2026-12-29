@@ -248,12 +248,24 @@ class OracleVLMProbe:
 class HumanMonitor(BaseMonitor):
     """Degraded human-oracle probe: shows only monitor-visible frames, 4 keys: Space/Enter/Esc/U."""
 
-    def __init__(self, cfg: MonitorConfig, input_fn: Optional[Callable[..., Any]] = None):
+    def __init__(
+        self, cfg: MonitorConfig, input_fn: Optional[Callable[..., Any]] = None, *,
+        milestone_input_fn: Optional[Callable[..., Any]] = None,
+        clear_pending: Optional[Callable[[], None]] = None,
+    ):
         self.cfg = cfg
         self.input_fn = input_fn or _default_human_input
+        self.milestone_input_fn = milestone_input_fn
+        self.clear_pending = clear_pending
 
-    def query(self, frames, until_cond, abort_cond, phase_id, sample_time_s) -> MonitorReading:
-        raw = self.input_fn(frames, until_cond, abort_cond)
+    def query(self, frames, until_cond, abort_cond, phase_id, sample_time_s, *, milestone=False) -> MonitorReading:
+        if milestone and self.milestone_input_fn is not None:
+            timeout_s = float(self.cfg.extra.get("check_timeout_ms", 10000)) / 1000.0
+            raw = self.milestone_input_fn(
+                frames, until_cond, abort_cond, timeout_s=timeout_s, default_status=MonitorStatus.UNKNOWN,
+            )
+        else:
+            raw = self.input_fn(frames, until_cond, abort_cond)
         status = _normalize_human_status(raw)
         prob = 0.95 if status is MonitorStatus.COMPLETE else 0.05
         abort_prob = 0.95 if status is MonitorStatus.ABORT else 0.05
@@ -335,6 +347,8 @@ class DelayedMonitorChannel:
         self.current_phase_id += 1
         self.inflight.clear()  # phase version isolation: stale undelivered requests are voided
         self.last_sample_time = -float("inf")
+        if isinstance(self.backend, HumanMonitor) and self.backend.clear_pending is not None:
+            self.backend.clear_pending()
         return self.current_phase_id
 
     def sample_due(self, sim_time: float) -> bool:
@@ -350,13 +364,19 @@ class DelayedMonitorChannel:
         until_cond: str,
         abort_cond: Optional[str] = None,
         obs: Optional[dict[str, np.ndarray]] = None,
+        *,
+        milestone: bool = False,
     ) -> Optional[MonitorReading]:
         if not self.sample_due(sim_time):
             return None
         self.last_sample_time = sim_time
         if obs is None:
             obs = filter_and_resize(frames, self.cfg.cameras, self.cfg.resolution)
-        reading = self.backend.query(obs, until_cond, abort_cond, self.current_phase_id, sim_time)
+        args = (obs, until_cond, abort_cond, self.current_phase_id, sim_time)
+        if milestone and isinstance(self.backend, HumanMonitor):
+            reading = self.backend.query(*args, milestone=True)
+        else:
+            reading = self.backend.query(*args)
         reading.phase_id = self.current_phase_id
         reading.condition = until_cond
         reading.sample_time_s = sim_time

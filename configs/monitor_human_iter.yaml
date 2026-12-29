@@ -6,6 +6,7 @@ name: monitor_human_iter
 latency_ms: 200
 sample_interval_ms: 250
 human_timeout_ms: 1000
+check_timeout_ms: 10000
 cameras: [head_camera, left_camera, right_camera]
 resolution: [320, 240]
 backend: human

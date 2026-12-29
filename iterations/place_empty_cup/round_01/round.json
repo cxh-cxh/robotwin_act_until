@@ -1,0 +1,18 @@
+{
+  "task": "place_empty_cup",
+  "round": 1,
+  "program": "policy_v1.py",
+  "program_sha256": "5786bee56e36f29266559e608fdb4bf5aacc00d83baa572963adc8683ae62865",
+  "seed": 1,
+  "robotwin_seed": 200000,
+  "exp_id": "iter01_coarse_head_seed1",
+  "monitor": "configs/monitor_human_head_only.yaml",
+  "perceive": "configs/perceive_vision.yaml",
+  "status": "completed",
+  "success": false,
+  "error": null,
+  "arm": "right",
+  "episode_time_s": 9.08,
+  "num_phases": 7,
+  "source_run": "/home/agilex/robotwin_act_until/runs/place_empty_cup/iter01_coarse_head_seed1"
+}

@@ -342,8 +342,7 @@ class RoboTwinDriver:
         return bool(self.env.check_success())
 
     def get_task_info(self) -> dict:
-        # clean agent-visible contract: only {"task", "instruction"} (no geometry / arm / success hints)
-        return self.adapter.task_info(self.env, self.arm or "", self._gt_state or {})
+        return self.adapter.task_info()
 
     # ------------------------------------------------------------------ motion planning / stepping
 
@@ -502,7 +501,7 @@ class RoboTwinDriver:
             self._maybe_fire_perturbations()
         return self.get_ee_pose()
 
-    def set_gripper(self, open_ratio: float) -> list[dict]:
+    def set_gripper(self, open_ratio: float, *, on_step=None) -> list[dict]:
         arm = self.get_arm()
         target = float(np.clip(open_ratio, 0.0, 1.0))
         cur = self._gripper_val()
@@ -521,6 +520,8 @@ class RoboTwinDriver:
                     "speed": 0.0,
                 }
             )
+            if on_step is not None:
+                on_step()
         return trace
 
     def close(self) -> None:

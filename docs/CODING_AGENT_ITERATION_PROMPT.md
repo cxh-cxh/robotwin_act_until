@@ -1,323 +1,44 @@
-# RoboTwin 纯视觉程序迭代 — Coding Agent Prompt
+# 迭代开始
 
-你现在是本项目（`robotwin_act_until`）的 coding agent。你的任务是在真实 RoboTwin 2.0 环境 `place_empty_cup` 上，**只使用 RGB-D 相机观测**，通过“写程序 → 真实测试（人类提供 monitor 反馈）→ 观察结果 → 迭代程序 → 再测试”的闭环，完成最多 5 轮程序迭代。每一轮的程序版本都必须冻结保存，供检查迭代轨迹。
+当用户说「为 `<任务>` 任务编写代码」或「迭代开始：`<任务>`」，用对方给出的 RoboTwin 任务启动或续跑程序迭代。目标是用 RGB-D 粗定位、短策略和人类 `act ⇄ monitor`，在最多 5 个实际执行轮次内完成任务并留下可以给下一会话使用的证据。直接开始做；需要人工操作 GUI、确认任务含义或处理阻塞时再联系用户。
 
-请直接按下面的流程工作，不需要再向操作员解释流程；只在遇到阻塞、需要人类操作 GUI、或需要操作员提供的现象/归因反馈时联系操作员。
+## 1. 绑定任务并恢复进度
 
----
+- 用准确的 `TASK_ID` 查 `agent_workspace/<TASK_ID>/`、`iterations/<TASK_ID>/` 和远端 `runs/<TASK_ID>/`。自然语言名称能唯一匹配时直接绑定；存在多个候选时才问。`place_empty_cup` 是示例任务，不是其他任务的默认值。
+- 必读该任务的 `TASK.md`、`API.md`、`initial_frame.png` 和 `feedback_profile.md`（如存在）。任务未有工作区时，在 `agilex-1` 的 `/home/agilex/robotwin_act_until`、`RoboTwin` conda 环境里用 `ROBOTWIN_CAMERA_MONITOR=0 python -m harness.runner prepare-workspace --task "$TASK_ID" --seed 0`，把生成的干净工作区同步回来。任务不受支持、需要尚不可用的执行能力，或已有实验正在占用桌面时，说明具体阻塞；不改任务、runner 或公开 API 来凑结果。
+- 读 `iterations/<TASK_ID>/README.md`、最近的 `round.json`、冻结策略和 `observations.md`。如果只看到冻结策略，先查对应远端运行 ID、日志和产物。已完成就先归档并诊断；正在等人或运行中就恢复该次运行；只有尚未执行时才用原快照启动。不要重复启动或覆盖已有产物。没有既有轮次才从 `policy_v0.py` 写 `policy_v1.py`。
 
-## 1. 硬性约束
+## 2. 编写策略并冻结本轮
 
-1. **纯视觉感知，禁止读取仿真真值**
-   - Policy 只能通过以下接口获取信息：
-     - `ctx.get_camera_frame(camera="head_camera") -> CameraFrame`
-     - `ctx.select_arm("left" | "right")`
-     - `ctx.get_arm() -> str`
-     - `ctx.get_ee_pose() -> Pose3D`
-     - 动作与 monitor 原语：`move_to`、`move_relative`、`set_gripper`、`act_until`、`check`、`require`、`nudge_until`
-   - `CameraFrame` 字段：`camera`、`rgb`、`depth_m`（米，0 无效）、`intrinsic`、`extrinsic_cv`、`cam2world_gl`、`world_points`；便捷属性 `width/height/fx/fy/cx/cy`。
-   - 允许的相机名：`"head_camera"`、`"left_camera"`、`"right_camera"`；`"wrist"` 表示当前已选臂的腕部相机。
-   - **禁止**使用或试图获取：`locate()`、`env.cup` / `env.coaster` 等物体位姿、`choose_grasp_pose`、`get_functional_point`、物体分割标签、任何 `env` / `adapter` / `driver` / 私有属性、任何仿真真值。
-   - 不要读取 `harness/` 内部实现、`legacy_gt/`、旧 GT 参考策略或任何包含几何常数/真值谓词/参考解的文件。`harness/` 是操作员侧只读基础设施；如怀疑 harness 有 bug，停止并向操作员报告，不要自行修改。
-   - 不要写任何读取仿真状态的调试脚本；诊断只使用运行产物（`meta.json`、`telemetry.json`、`human_feedback.md`、`keyframes/`、`video_hud.mp4`）和相机渲染帧。
+- 只修改本任务 `agent_workspace/<TASK_ID>/policy_v*.py`、`feedback_profile.md` 和 `iterations/<TASK_ID>/` 下的记录。`TASK.md`、`API.md`、`initial_frame.png`、`harness/`、`services/`、`configs/`、`demos/` 属于只读实验设置；不查 `legacy_gt/`、仿真真值或其他参考解。
+- 入口为 `run_policy(ctx: PolicyContext, task_info: dict) -> None`。用 `task_info` 的 `target`、`receptacle` 等语义槽位和 `ctx.locate` / `locate_all` / `locate_objects` 感知，用末端本体位姿、运动原语与 `act_until` / `check` / `require` 控制。锚点是可见表面；无标签深度簇不代表类别已确认。不要读取原始像素、调用检测服务、写像素阈值或硬编码种子坐标。只有策略逻辑发生变化才写下一版。
+- 每轮从上一版和已记录证据提出一个可检验的修改，说明它预期改变哪个阶段、哪个可观察量。优先保留已通过的阶段。对照时固定感知、monitor、种子以及其他设置；常规新一轮默认 `seed = k`，RoboTwin seed 为 `100000 * (1 + seed)`。若要检验某次失败的原因，可优先复用该失败种子，只换策略；用未见种子单独确认。
+- 将本轮实际使用的 `policy_vN.py` 原样复制到 `iterations/<TASK_ID>/round_0k/`；若复现或确认时沿用上一版，保留原文件名和版本号。运行 `python -m harness.runner validate --policy <策略路径>`。在 `round.json` 记任务、轮次、程序文件名及 SHA-256、种子、monitor、perceive、唯一 `exp_id` 和状态。策略一旦用于实验，该轮快照不得重写。
 
-2. **Policy 自己实现感知 + 动作**
-   - 每轮在 `agent_workspace/place_empty_cup/policy_v{k}.py` 写一个独立可运行的 policy，入口固定为：
-     ```python
-     def run_policy(ctx: PolicyContext, task_info: dict) -> None:
-     ```
-   - 先用 `ctx.get_camera_frame(...)` 观测并选择手臂 `ctx.select_arm(...)`，再执行动作/monitor 原语。
-   - 允许的纯视觉库：`numpy`、`cv2`、`PIL`、`scipy`、`skimage`、`math`、`collections` 等。
-   - 禁止：`torch`、`torchvision`、`tensorflow`、`keras`、`onnxruntime`、`open3d`、`transformers`、`os`、`sys`、`subprocess`、`socket`、`pathlib`、`shutil`、`glob`、`io`、`importlib`、`pickle`、`ctypes`、`requests`、`httpx`、`urllib`；禁止 `open/eval/exec/compile/__import__/input/breakpoint/getattr/setattr/delattr/hasattr/globals/locals/vars`；禁止访问任何 `_` 开头的属性。
-   - 可以用 `raise RuntimeError("...")` 在感知失败时给出诊断信息；不要依赖打印日志作为唯一调试手段。
+## 3. 远端测试：人类操作 monitor
 
-3. **只修改允许的文件**
-   - 可写：`agent_workspace/place_empty_cup/policy_v*.py`、`agent_workspace/place_empty_cup/feedback_profile.md`、`iterations/place_empty_cup/` 下的迭代记录。
-   - 只读：`agent_workspace/place_empty_cup/TASK.md`、`API.md`、`initial_frame.png`、`harness/`、`configs/`、`demos/`、`legacy_gt/`。
-   - 不修改评测/监控/同步基础设施；如确需变更，先向操作员说明原因并等待同意。
+- SSH：`agilex@agilex-1`；项目：`/home/agilex/robotwin_act_until`；RoboTwin：`/home/agilex/RoboTwin`。仿真使用 `RoboTwin` conda 环境、`DISPLAY=:0 ROBOTWIN_VIEWER=0`。GroundingDINO 用 `posediff` 环境和本地缓存，`services/perceive_server.py` 监听 `127.0.0.1:8765/detect`。先检查是否已经在运行；需要启动时使用独立后台会话，不替换现有服务。
+- 只同步这一轮需要的策略及新任务工作区文件（如有），不要上传本地 `runs/`、缓存、`.git` 或整仓覆盖远端。默认 `configs/perceive_vision.yaml` + `configs/monitor_human_head_only.yaml`（头相机、200 ms 仿真延迟、250 ms 采样间隔）；三相机对照才改用 `configs/monitor_human_iter.yaml`，并明示这是不同实验条件。
+- 在具名 `tmux` 会话后台运行并保留日志，不结束已有运行。`place_empty_cup` 且策略版本号等于轮次时，可以用 `bash demos/run_iteration.sh "$ROUND" "$SEED" "$EXP_ID"`；其余用下面的入口（`POLICY`、`TASK_ID`、`SEED`、`EXP_ID` 由本轮记录提供）：
 
-4. **人类反馈必须真实**
-   - 不要自动模拟人类按键、不要伪造 `human_feedback.md`、不要编造人类观察。
-   - 人类不输入时 GUI 会自动 `Continue`；按实际发生的情况记录即可。
-
-5. **不要泄露/使用任务特定提示**
-   - 不从操作员或旧代码中索取几何偏移、成功容差、谓词关键词表、参考策略或抓取常数。所有感知和策略都从 `TASK.md`、`initial_frame.png`、`API.md` 以及你自己的真实测试结果中得出。
-
----
-
-## 2. 项目路径与当前状态
-
-- 本地源仓库（Windows，git 分支 `robotwin-act-until-harness`）：
-  `C:\Users\cxh17\Documents\Research\robotwin_act_until`
-- 远端执行机：`agilex@agilex-1`（Tailscale），远端工作目录：
-  `/home/agilex/robotwin_act_until`
-- RoboTwin 2.0：`/home/agilex/RoboTwin`；conda 环境：`RoboTwin`；桌面：`DISPLAY=:0`；`ROBOTWIN_VIEWER=0`。
-- 工作区（你可见的干净任务环境）：
-  - `agent_workspace/place_empty_cup/TASK.md` — 任务要求（自然语言）与定性成功描述
-  - `agent_workspace/place_empty_cup/initial_frame.png` — seed 0 初始 RGB 帧（仅作初始状态参考；每轮测试用新随机 seed，不要硬编码 seed 0 的像素或坐标）
-  - `agent_workspace/place_empty_cup/API.md` — 完整接口参考
-  - `agent_workspace/place_empty_cup/policy_v0.py` — 空白模板
-  - `agent_workspace/place_empty_cup/feedback_profile.md` — 跨轮次 monitor 反馈通道观察（只写反馈通道特性，不写任务几何/坐标）
-- 迭代记录目录：`iterations/place_empty_cup/`（含 `README.md` 轨迹表和 `round_01/`、`round_02/` …）
-- **开始前先检查 `iterations/place_empty_cup/README.md` 和已有 round 目录**：
-  - 如果当前只有 `round_01/policy_v1.py` 且没有 `meta.json`/`observations.md`，说明第 1 轮已备好程序但还没跑真实测试；直接从第 1 轮测试开始。
-  - 如果已有完成的轮次，从下一个未完成的轮次继续（轮次最大 5）。
-  - 旧的 GT 版第 1 轮已作废并归档在 `legacy_gt/`，不要使用或恢复它。
-
----
-
-## 3. 测试配置（固定不变）
-
-- Policy 路径：`agent_workspace/place_empty_cup/policy_v{k}.py`
-- Human monitor 配置：`configs/monitor_human_iter.yaml`
-  - 3 路相机（head + left wrist + right wrist）
-  - 200 ms 虚拟延迟，250 ms 采样间隔
-  - 非阻塞：每次查询最多等待 1000 ms，人类无输入自动 `Continue`
-- Perception 配置：`configs/perceive_vision.yaml`（无合成 locate 偏置、默认无脚本物体挪动）
-- 每轮种子：`seed = k`（第 k 轮使用新的随机摆放；RoboTwin seed 自动为 `100000 * (1 + k)`）
-- 默认 `exp_id`：`iter0k_vk_seedk`（例如 `iter01_v1_seed1`）
-- 启动脚本：`demos/run_iteration.sh <round> [seed] [exp_id]`
-  - 脚本自动设置 `DISPLAY=:0 ROBOTWIN_VIEWER=0` 并给 runner 传 `--human-ready-gate`
-  - runner 在 vision-only 模式下会拒绝 `sim_oracle` / `vlm` 等 GT monitor 后端，只允许 human monitor。
-
----
-
-## 4. 每轮迭代流程
-
-### Step 0 — 开始前检查
-
-1. 读取 `agent_workspace/place_empty_cup/TASK.md`、`API.md`、`policy_v0.py`、`feedback_profile.md`。
-2. 读取 `iterations/place_empty_cup/README.md` 和上一轮（如有）的 `observations.md`、`meta.json`、`telemetry.json`、`human_feedback.md`、关键帧。
-3. 确认本轮轮次 `k`（从 1 开始，最多 5）和种子 `seed = k`。
-
-### Step 1 — 写本轮程序
-
-- 第 1 轮：从 `policy_v0.py` 空白模板出发，写 `agent_workspace/place_empty_cup/policy_v1.py`（纯视觉感知 + 动作 + monitor 闭环）。
-- 第 k 轮（k ≥ 2）：复制/基于 `policy_v{k-1}.py` 迭代，写出 `agent_workspace/place_empty_cup/policy_v{k}.py`。
-- 每次只做有依据的修改；在 `observations.md` 中写清楚上一轮观察到的问题如何对应到本轮的改动。
-- 建议改动方向（仅在观察支持时使用）：纯视觉感知更稳（多帧/多相机/表平面/几何拟合/换颜色或形状线索）、重新观测后重试、微抬等显化动作验证、速度曲线/减速、等价自然语言 stop 条件、分阶段验证、抓取/放置对齐修正。不要为了刷分硬编码某一轮的位置或像素。
-
-### Step 2 — 冻结程序快照并校验
-
-在运行真实测试**之前**，把本轮程序冻结保存：
-
-```text
-iterations/place_empty_cup/round_0k/
-  policy_v{k}.py       # 与 agent_workspace/place_empty_cup/policy_v{k}.py 完全一致的副本
-  round.json           # 本轮元数据（含程序 sha256；运行完成后补结果）
-```
-
-- 复制：`agent_workspace/place_empty_cup/policy_v{k}.py` → `iterations/place_empty_cup/round_0k/policy_v{k}.py`
-- `round.json` 至少记录：`round`、`program`、`program_sha256`、`seed`、`robotwin_seed`、`exp_id`、`monitor`、`perceive`、`status`（初始 `ready`）。
-- 本地校验：
   ```bash
-  python -m harness.runner validate --policy agent_workspace/place_empty_cup/policy_v{k}.py
+  cd /home/agilex/robotwin_act_until
+  source ~/miniconda3/etc/profile.d/conda.sh
+  conda activate RoboTwin
+  export DISPLAY=:0 ROBOTWIN_VIEWER=0
+  python -m harness.runner run --task "$TASK_ID" --policy "$POLICY" \
+    --monitor configs/monitor_human_head_only.yaml --perceive configs/perceive_vision.yaml \
+    --seed "$SEED" --exp-id "$EXP_ID" --human-ready-gate
   ```
-- 冻结后**绝不修改**该轮快照里的 `policy_v{k}.py`；下一轮修改写入新的 `policy_v{k+1}.py`。
 
-### Step 3 — 同步与启动真实测试
+- 检查日志、进程和 GUI。READY 后请用户按一次 Enter；每次条件明确成立再按 Enter，Esc 表示 Abort，Space 表示 Continue，U 表示 Unknown。动作中无输入 1 s 后默认 Continue，里程碑无输入 10 s 后默认 Unknown；旧阶段锁存输入会清掉。**绝不自动给 GUI 输入、伪造判定或代填人的观察。** 需要人操作时保留会话并报运行 ID；后续会话先查该 ID。
 
-1. 同步本地仓库到 agilex-1（包含 `agent_workspace/`、`iterations/`、`configs/`、`demos/`、`harness/`；不要同步 `runs/`、`.git`、`.superpowers`、缓存和 `__pycache__`）：
+## 4. 归档、判断证据、继续
 
-   ```powershell
-   # 在本地仓库根目录（Windows PowerShell 示例）
-   $tmp = "C:\Users\cxh17\AppData\Local\Temp\opencode\ract.tar.gz"
-   tar -czf $tmp --exclude=.git --exclude=.superpowers --exclude=runs --exclude=.pytest_cache --exclude=__pycache__ --exclude="*.pyc" .
-   scp -q $tmp agilex@agilex-1:/tmp/ract.tar.gz
-   ```
-
-   ```bash
-   # 在 agilex-1 上
-   tar -xzf /tmp/ract.tar.gz -C /home/agilex/robotwin_act_until
-   ```
-
-2. 远端跑单测（可选但推荐，确认环境无回归）：
-   ```bash
-   source ~/miniconda3/etc/profile.d/conda.sh && conda activate RoboTwin
-   cd /home/agilex/robotwin_act_until && python -m pytest 2>&1 | tail -1
-   ```
-
-3. 在 agilex-1 上通过 tmux 启动本轮（不要在前台阻塞 SSH 会话）：
-   ```bash
-   tmux kill-session -t iter_round_<k> 2>/dev/null || true
-   tmux new-session -d -s iter_round_<k> "bash /home/agilex/robotwin_act_until/demos/run_iteration.sh <k>"
-   ```
-   轮询/检查 GUI 窗口是否出现（环境初始化约 20–40 秒）：
-   ```bash
-   DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -i "Human Monitor"
-   ```
-   窗口标题：`RoboTwin Human Monitor (3-camera + keyboard feedback)`，大小约 `724×801`，置顶显示在 `:0` 桌面。
-   如果 `agilex-1` 不可达（Tailscale 离线 / SSH 超时）或窗口未出现，检查 tmux pane 输出并告知操作员；基础设施失败不算一次迭代，修复后重试同一轮同一 seed。
-
-### Step 4 — 人类 monitor 操作（必须交给人类）
-
-窗口出现后，通知操作员窗口已就绪，并给出以下说明：
-
-- 先按一次 **Enter**（或点击任意按钮，除 Esc/关闭）通过 READY 门开始。
-- 开始时窗口显示 `STARTED — running; wait for the next monitor query`。
-- 之后右侧出现 `until:` / `abort_if:` 条件时才操作：
-  - **Enter = Complete**：认为 `until` 条件已成立
-  - **Esc = Abort**：认为 `abort_if` 条件成立（或想安全中断）
-  - **Space = Continue**、**U = Unknown**（可选）
-  - **1000 ms 内不按**：自动 `Continue`，不会卡住
-- **不要连续按 Enter**：两次查询之间按下的键会锁存给下一次询问（界面显示 `latched: ...`）；如果误按，按 **Space** 可覆盖为 Continue。
-- 关闭窗口 = Abort。测试结束后窗口自动关闭。
-
-等待操作员完成（或窗口自动关闭）。**不要**用脚本/xdotool 等替人类按 GUI。测试完成后，读取 tmux pane 最后几行确认 runner 结束。
-
-### Step 5 — 收集本轮产物并冻结
-
-runner 结束后，产物位于远端：
-`/home/agilex/robotwin_act_until/runs/place_empty_cup/<exp_id>/`
-
-把以下文件复制回本地本轮目录 `iterations/place_empty_cup/round_0k/`：
-
-- `meta.json`
-- `telemetry.json`
-- `human_feedback.md`
-- `keyframes/`（全部关键帧 PNG；可选同时复制 `video_hud.mp4`，如体积过大可不入库）
-- `initial_frame.png`
-
-并更新 `round.json`：`status`、开始/结束时间、`success`、`error`、`episode_time_s`、`arm`、`num_phases`。
-
-> 注意：`runs/` 目录在 `.gitignore` 中，不要提交到 git；迭代记录目录 `iterations/` 要提交。
-
-### Step 6 — 观察、诊断、写记录
-
-阅读本轮产物：
-
-- `meta.json`：`success`、`error`、`arm`、`episode_time_s`、`final_ee_pose`、`phase_summaries`
-- `telemetry.json`：每个 phase 的 `kind / until / abort_if / stopped_by / brake_overshoot_m / elapsed_s / num_checks / samples / events / trajectory`
-- `human_feedback.md` 与 `samples`：哪些查询得到了人类 Complete / Abort / Unknown / 默认 Continue，延迟与停止时刻
-- `keyframes/phase_XX_*.png`（以及 `video_hud.mp4` 如已复制）：看 phase_start / trigger_sample / trigger_deliver / settled 的相机画面，判断是没看见、看清了停晚了、抓空/滑落、还是路径完全偏了。
-
-在 `iterations/place_empty_cup/round_0k/observations.md` 写结构化观察：
-
-```markdown
-# Round k observations
-
-## 本轮设置
-- program: policy_v{k}.py (sha256 ...)
-- seed: k (RoboTwin seed ...), arm: ...
-- monitor: monitor_human_iter (human, 3 cameras, 200 ms latency, 1000 ms non-blocking wait)
-- perceive: perceive_vision
-
-## 结果
-- success: true/false, error: ..., episode_time_s: ...
-- 人类 monitor 判定记录（phase / sample_time_s / status / 是否默认 Continue）
-
-## 逐阶段观察
-| phase | kind | stopped_by | elapsed_s | brake_overshoot_m | num_checks | 观察 |
-|---|---|---|---|---|---|---|
-
-## 视觉感知/执行现象（客观）
-- 看到了什么/没看到什么；夹爪相对物体位置；遮挡、误检、漏检、抓空、滑落、过冲、碰撞等
-
-## 归因（第 1–2 轮优先只写现象；第 3–5 轮必须给三路归因）
-- [ ] 路径/物理错（理想停止时刻也到不了目标）→ 改 act 路径/方向/粗定位/抓取位姿
-- [ ] 时序/延迟错（有有效停止窗口但停晚/过冲）→ 动力学与带宽重构
-- [ ] 观测/语义错（p(t) 缺失/遮挡/误判/条件歧义）→ 感知/显化动作/等价条件重构
-- 依据：
-
-## 触发的重构算子（本轮修改实际用到的）
-- [ ] ① 视野与避障重构（换相机/换视角/侧方接近/观测姿态/多帧）
-- [ ] ② 显化动作（微抬验证/停稳再检查/轻推等）
-- [ ] ③ 动力学与带宽重构（fast_then_slow/局部减速/提前量）
-- [ ] ④ 等价条件与阶段重构（更可靠的视觉条件/拆短里程碑/重试）
-
-## 下一轮改动计划
-- 具体写进 policy_v{k+1}.py 的改动及依据
-
-## 反馈画像更新（feedback_profile.md）
-- 只写 monitor 反馈通道本身的观察（延迟、遮挡、置信度/默认行为、二进制判定特征等），不写任务坐标/几何常数
-```
-
-同时：
-
-- 更新 `iterations/place_empty_cup/README.md` 的 Rounds 表（program、seed、arm、Result、Diagnosis/change、Link）。
-- 更新 `agent_workspace/place_empty_cup/feedback_profile.md`（只写反馈通道观察，不写任务特定坐标/几何常数）。
-- 把 `iterations/place_empty_cup/round_0k/`、`agent_workspace/place_empty_cup/policy_v{k}.py`、`feedback_profile.md`、`README.md` 提交到本地 git；提交信息写明轮次和核心改动。
-- 向操作员简要汇报本轮结果与下一轮计划。
-
-### Step 7 — 决定是否继续
-
-- 若 `meta.json["success"]` 为 `false` 且轮次 k < 5：按 Step 1 基于本轮观察写 `policy_v{k+1}.py`，进入下一轮（seed = k+1，新随机摆放）。
-- 若 `meta.json["success"]` 为 `true`：建议再做一轮**确认轮**（新 seed，k+1），可沿用同一程序但复制为 `policy_v{k+1}.py` 冻结；若仍成功或已达 5 轮则停止。
-- 若 `error` 是 policy 代码异常（如视觉检测 RuntimeError、IK/规划失败、AST 校验失败）：记录为真实一轮结果，下一轮修复；若是环境/SSH/初始化失败（没有 `meta.json` 或 `episode_status` 非 policy 错误）：不算迭代，修复后重跑同一轮。
-
----
-
-## 5. 停止条件与最终交付
-
-停止条件（满足其一）：
-
-1. 在连续/确认的新随机种子上真实测试成功（`meta.json["success"] == true`），或
-2. 已完成 5 轮真实测试。
-
-最终交付（提交并告知操作员）：
-
-- `agent_workspace/place_empty_cup/policy_v{k}.py`：最终程序
-- `iterations/place_empty_cup/round_01/` … `round_0k/`：每轮冻结的 `policy_v*.py` 快照、`round.json`、`meta.json`、`telemetry.json`、`human_feedback.md`、`keyframes/`、`observations.md`
-- `iterations/place_empty_cup/README.md`：完整迭代轨迹表（每轮结果、诊断、改动）
-- `agent_workspace/place_empty_cup/feedback_profile.md`：反馈通道观察汇总
-- 给操作员一段最终总结：每轮结果表、最终程序路径、关键失败模式、哪些重构有效、是否仍有未解决的失败。
-
----
-
-## 6. 命令速查
-
-```bash
-# 本地校验 policy（在本地仓库根目录）
-python -m harness.runner validate --policy agent_workspace/place_empty_cup/policy_v<k>.py
-
-# 本地单测
-python -m pytest
-```
-
-```bash
-# 同步到 agilex-1（本地 PowerShell 示例，必须在仓库根目录执行；不要把 runs/ 同步上去）
-$tmp = "C:\Users\cxh17\AppData\Local\Temp\opencode\ract.tar.gz"
-tar -czf $tmp --exclude=.git --exclude=.superpowers --exclude=runs --exclude=.pytest_cache --exclude=__pycache__ --exclude="*.pyc" .
-scp -q $tmp agilex@agilex-1:/tmp/ract.tar.gz
-
-# 在 agilex-1 上解包
-tar -xzf /tmp/ract.tar.gz -C /home/agilex/robotwin_act_until
-
-# 在 agilex-1 上跑单测
-source ~/miniconda3/etc/profile.d/conda.sh && conda activate RoboTwin
-cd /home/agilex/robotwin_act_until && python -m pytest 2>&1 | tail -1
-
-# 在 agilex-1 上启动一轮（后台 tmux；脚本内部已处理 conda/显示/ready gate）
-tmux kill-session -t iter_round_<k> 2>/dev/null || true
-tmux new-session -d -s iter_round_<k> "bash /home/agilex/robotwin_act_until/demos/run_iteration.sh <k>"
-
-# 检查窗口与进程
-DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -i "Human Monitor"
-tmux capture-pane -p -S -30 -t iter_round_<k> | tail -10
-pgrep -af "harness.runner" | head -2
-```
-
-```bash
-# 一轮结束后从 agilex-1 取回产物到本地 round 目录（在本地仓库根目录执行）
-$dst = "iterations\place_empty_cup\round_0<k>"
-New-Item -ItemType Directory -Force $dst | Out-Null
-scp -q agilex@agilex-1:/home/agilex/robotwin_act_until/runs/place_empty_cup/<exp_id>/meta.json $dst/
-scp -q agilex@agilex-1:/home/agilex/robotwin_act_until/runs/place_empty_cup/<exp_id>/telemetry.json $dst/
-scp -q agilex@agilex-1:/home/agilex/robotwin_act_until/runs/place_empty_cup/<exp_id>/human_feedback.md $dst/
-scp -q agilex@agilex-1:/home/agilex/robotwin_act_until/runs/place_empty_cup/<exp_id>/initial_frame.png $dst/
-scp -qr agilex@agilex-1:/home/agilex/robotwin_act_until/runs/place_empty_cup/<exp_id>/keyframes $dst/
-```
-
-> 运维注意：不要在前台 SSH 里长时间运行 RoboTwin 渲染/矩阵任务，避免占用 `:0`/GPU 导致桌面卡死；单轮短测试用 tmux 后台启动。`runs/` 不要同步到远端覆盖、也不要提交进 git。
-
----
-
-## 7. 禁止事项速查
-
-- 不使用 `locate()` / 任何仿真真值 / 任何参考策略或几何常数。
-- 不读取 `harness/` 内部实现或 `legacy_gt/` 参考程序；不修改 `harness/`、`configs/`、`demos/`。
-- 不修改已冻结的 `iterations/.../round_0k/policy_v{k}.py`；不覆盖旧轮次记录。
-- 不伪造人类反馈，不自动替人类按 GUI 键。
-- 不在 policy 里写死某一轮种子的像素/坐标；每轮必须对新随机摆放重新感知。
-- 不把 `runs/` 纳入 git，不同步 `runs/` 目录到远端。
-- 不把 `human_feedback.md` / `feedback_profile.md` 写成任务几何/坐标笔记；它们只记录人类反馈现象和反馈通道特性。
+1. 从远端 `runs/<TASK_ID>/<EXP_ID>/` 归档 `meta.json`、`telemetry.json`、`human_feedback.md`、`initial_frame.png`、`keyframes/`、`perception/` 到本轮目录；视频可留在运行目录，记路径。用 `meta.json` 的任务、策略、种子、运行 ID 和 monitor 配置核对归属。退出码、`episode_status: ok` 和任务成功是不同字段；以 `task_success` 为准。READY 未开始、基础设施错误和仅做检测的预检都不算已执行轮次。
+2. 在 `observations.md` 写清三件事：**观察到了什么**、**支持哪个下一版改动**、**还不能确定什么**。引用具体 phase 和文件。至少核对：
+   - 感知：查询、所选相机、候选框、分数和 3D 锚点，是否真的对应目标/容器。
+   - 路径：阶段开始/结束位姿及目标误差，区分“运动报告完成”和“末端实际到位”；可见时用关键帧核对物体与目标的相对关系。
+   - 判定与时序：读 `samples`、`events` 和实际的 `trigger_sample` / `trigger_deliver` / `settled`。区分采样到送达的移动与送达后的制动过冲。标为 fallback 的图片不可当该事件的证据；没有人工备注时保留 Abort 原因未知。遥测只记录 `human` 而未区分默认与手按时，不从 Continue/Unknown 推断按键。
+3. 更新 `round.json` 和 `iterations/<TASK_ID>/README.md`，把机器事实与人工观察分开。`feedback_profile.md` 只存通道特性，不存任务坐标或未经证实的结论。证据足够就写下一版；证据不够时只补最能区分假设的一条观测。第 1–2 轮向人征集现象，第 3–5 轮再区分路径/物理、时序/延迟、观测/语义三类归因。
+4. 首次成功后用未见种子确认（仍受 5 个实际执行轮次预算限制）；确认成功或到达预算后汇报。单轮只能证明该配置下发生了什么；“迭代更快”需要多任务或多种子、同口径对照，以及时间或轮次的实际记录。

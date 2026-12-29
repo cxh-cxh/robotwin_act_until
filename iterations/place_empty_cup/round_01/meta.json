@@ -1,0 +1,102 @@
+{
+  "task": "place_empty_cup",
+  "seed": 1,
+  "exp_id": "iter01_coarse_head_seed1",
+  "policy": "agent_workspace/place_empty_cup/policy_v1.py",
+  "policy_version": "policy_v1",
+  "backend": "robotwin",
+  "monitor_config_path": "configs/monitor_human_head_only.yaml",
+  "perceive_config_path": "configs/perceive_vision.yaml",
+  "robotwin_seed": 200000,
+  "task_config": "demo_clean",
+  "perception": "rgbd_vision_only",
+  "created_at": "2026-12-28T20:33:55",
+  "success": false,
+  "finished_at": "2026-12-28T20:38:33",
+  "monitor": {
+    "name": "monitor_human_head_only",
+    "latency_ms": 200,
+    "sample_interval_ms": 250,
+    "cameras": [
+      "head_camera"
+    ],
+    "resolution": [
+      320,
+      240
+    ],
+    "backend": "human",
+    "th_complete": 0.65,
+    "th_abort": 0.65,
+    "th_conf": 0.55,
+    "noise_std": 0.6,
+    "human_timeout_ms": 1000,
+    "check_timeout_ms": 10000
+  },
+  "num_phases": 7,
+  "phase_summaries": [
+    {
+      "phase_id": 1,
+      "phase_name": "approach_target",
+      "kind": "move",
+      "stopped_by": "complete",
+      "brake_overshoot_m": 0.0
+    },
+    {
+      "phase_id": 2,
+      "phase_name": "descend_to_grasp",
+      "kind": "act_until",
+      "stopped_by": "complete",
+      "brake_overshoot_m": 0.00010697486909997255
+    },
+    {
+      "phase_id": 3,
+      "phase_name": "close_gripper",
+      "kind": "gripper",
+      "stopped_by": "complete",
+      "brake_overshoot_m": null
+    },
+    {
+      "phase_id": 4,
+      "phase_name": "lift_target",
+      "kind": "move",
+      "stopped_by": "complete",
+      "brake_overshoot_m": 0.0
+    },
+    {
+      "phase_id": 5,
+      "phase_name": "verify_lift",
+      "kind": "check",
+      "stopped_by": "complete",
+      "brake_overshoot_m": null
+    },
+    {
+      "phase_id": 6,
+      "phase_name": "carry_to_destination",
+      "kind": "move",
+      "stopped_by": "complete",
+      "brake_overshoot_m": 0.0
+    },
+    {
+      "phase_id": 7,
+      "phase_name": "descend_to_place",
+      "kind": "act_until",
+      "stopped_by": "abort",
+      "brake_overshoot_m": 5.076525643099241e-05
+    }
+  ],
+  "episode_status": "ok",
+  "error": null,
+  "arm": "right",
+  "episode_time_s": 9.08,
+  "task_success": false,
+  "perturbation_log": [],
+  "final_ee_pose": [
+    0.07750086486339569,
+    0.022543491795659065,
+    0.913578450679779,
+    0.7047574926729635,
+    0.0007885692018277569,
+    0.7093959263970048,
+    0.008583372954043891
+  ]
+}

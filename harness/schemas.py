@@ -60,6 +60,9 @@ class BrakeOutcome:
     trace: list[dict] = field(default_factory=list)
 
 
+ALOHA_TCP_OFFSET_M = 0.12  # get_*_tcp_pose() - get_*_ee_pose() along local +X in RoboTwin
+
+
 @dataclass
 class Pose3D:
     x: float
@@ -74,6 +77,25 @@ class Pose3D:
 
     def position(self) -> tuple[float, float, float]:
         return (self.x, self.y, self.z)
+
+    @classmethod
+    def top_down(cls, x: float, y: float, z: float, yaw: float = 0.0) -> "Pose3D":
+        """Approach along world -Z; yaw rotates the jaws about world +Z."""
+        return cls(x, y, z, pitch=math.pi / 2, yaw=yaw)
+
+    @classmethod
+    def side_grasp(cls, x: float, y: float, z: float, yaw: float = 0.0) -> "Pose3D":
+        """Horizontal approach along (cos(yaw), sin(yaw), 0) in world coordinates."""
+        return cls(x, y, z, yaw=yaw)
+
+    def tcp_position(self) -> tuple[float, float, float]:
+        """Aloha's nominal gripper center, 0.12 m along the controlled EE frame's +X."""
+        _, _, _, w, x, y, z = self.to_list()
+        return (
+            self.x + ALOHA_TCP_OFFSET_M * (1 - 2 * (y*y + z*z)),
+            self.y + ALOHA_TCP_OFFSET_M * (2 * (x*y + w*z)),
+            self.z + ALOHA_TCP_OFFSET_M * (2 * (x*z - w*y)),
+        )
 
     def to_list(self) -> list[float]:
         """Return [x, y, z, qw, qx, qy, qz] using ZYX (yaw-pitch-roll) Euler order."""
@@ -102,8 +124,7 @@ class Pose3D:
 class CameraFrame:
     """One RGB-D camera observation + calibration, captured at the current simulation time.
 
-    Only sensor data (rendered RGB/depth + camera calibration/pose) is exposed; no simulator object
-    poses, names, functional points or segmentation labels are included.
+    Internal to the harness; contains rendered sensor data and calibration.
     """
 
     camera: str
@@ -137,6 +158,22 @@ class CameraFrame:
     @property
     def cy(self) -> float:
         return float(self.intrinsic[1, 2])
+
+
+@dataclass(frozen=True)
+class CoarseAnchor:
+    """Camera-derived visible-surface statistics in world metres; not a grasp pose."""
+
+    label: str
+    center: tuple[float, float, float]
+    top_z: float
+    bottom_z: float
+    bbox_size: tuple[float, float, float]
+    confidence: Optional[float]  # detector score; None for an unlabeled depth cluster
+    camera: str
+    on_border: bool
+    valid_depth_ratio: float
+    bbox_xyxy: tuple[int, int, int, int]  # half-open, native camera pixels
 
 
 @dataclass

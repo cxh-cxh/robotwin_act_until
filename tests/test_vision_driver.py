@@ -6,6 +6,7 @@ import pytest
 
 from harness.robotwin_driver import RoboTwinDriver
 from harness.schemas import CameraFrame
+from harness.tasks import get_adapter
 
 
 class FakeCameraEntity:
@@ -129,3 +130,13 @@ def test_vision_driver_capture_frame_uses_only_camera_data():
         driver.locate("cup")
     with pytest.raises(RuntimeError):
         driver.evaluate_condition("the cup is lifted off the table")
+
+
+def test_vision_driver_exposes_semantic_task_slots_without_object_actors():
+    driver = RoboTwinDriver(FakeEnvWithoutObjectGT(), get_adapter("place_empty_cup"), vision_only=True)
+    assert driver.get_task_info() == {
+        "task": "place_empty_cup",
+        "instruction": "Pick up the cup and place it on the coaster.",
+        "target": "cup",
+        "receptacle": "coaster",
+    }

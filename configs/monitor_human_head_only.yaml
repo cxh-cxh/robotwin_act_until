@@ -1,0 +1,8 @@
+name: monitor_human_head_only
+backend: human
+latency_ms: 200
+sample_interval_ms: 250
+human_timeout_ms: 1000
+check_timeout_ms: 10000
+cameras: [head_camera]
+resolution: [320, 240]

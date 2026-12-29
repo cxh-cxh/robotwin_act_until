@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from harness.monitor_runtime import DelayedMonitorChannel, MonitorConfig
+from harness.monitor_runtime import DelayedMonitorChannel, HumanMonitor, MonitorConfig
 from harness.primitives import (
     LegacyGTContext,
     PolicyContext,
@@ -25,6 +25,7 @@ from harness.schemas import (
     Translate,
     resolve_motion,
 )
+from harness.telemetry import TelemetryRecorder
 
 
 # --------------------------------------------------------------------------- helpers
@@ -122,9 +123,11 @@ class FakeDriver:
         self.now += dt
         return self.get_ee_pose()
 
-    def set_gripper(self, ratio):
+    def set_gripper(self, ratio, *, on_step=None):
         self.gripper = float(ratio)
         self.now += self.dt_sim
+        if on_step is not None:
+            on_step()
         return [{"t": self.now, "ee": self.get_ee_pose().to_list(), "speed": 0.0}]
 
     def render_frames(self):
@@ -246,6 +249,13 @@ def make_ctx(script, latency_ms=60, sample_interval_ms=20, th_complete=0.65, th_
 # --------------------------------------------------------------------------- AST gate
 
 FORBIDDEN_SOURCES = [
+    "import cv2\ndef run_policy(ctx, task_info): pass\n",
+    "from PIL import Image\ndef run_policy(ctx, task_info): pass\n",
+    "from scipy import ndimage\ndef run_policy(ctx, task_info): pass\n",
+    "import skimage\ndef run_policy(ctx, task_info): pass\n",
+    "from harness import robotwin_env\ndef run_policy(ctx, task_info): pass\n",
+    "from harness.perceive import CoarsePerception\ndef run_policy(ctx, task_info): pass\n",
+    "def run_policy(ctx, task_info): ctx.get_camera_frame()\n",
     "import torch\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
     "import tensorflow\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
     "from transformers import AutoModel\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
@@ -256,21 +266,6 @@ FORBIDDEN_SOURCES = [
     "from harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    eval('1+1')\n",
     "from harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    getattr(ctx, '_driver')\n",
 ]
-
-
-@pytest.mark.parametrize(
-    "source",
-    [
-        "import cv2\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
-        "from PIL import Image\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
-        "from scipy import ndimage\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
-        "import skimage\nfrom harness.primitives import PolicyContext\ndef run_policy(ctx, task_info):\n    pass\n",
-    ],
-)
-def test_ast_gate_allows_pure_vision_libraries(tmp_path, source):
-    path = tmp_path / "vision_policy.py"
-    path.write_text(source, encoding="utf-8")
-    validate_policy_source(str(path))
 
 
 @pytest.mark.parametrize("source", FORBIDDEN_SOURCES)
@@ -303,7 +298,7 @@ def test_ast_gate_accepts_well_formed_policy_with_helpers(tmp_path):
         "def _helper(a, b):\n"
         "    return math.sqrt(a * a + b * b)\n\n"
         "def run_policy(ctx: PolicyContext, task_info: dict) -> None:\n"
-        "    frame = ctx.get_camera_frame('head_camera')\n"
+        "    anchor = ctx.locate(task_info['target'])\n"
         "    ctx.select_arm('right')\n"
         "    ctx.move_relative(dx=0.02, speed=0.2, phase_name='side')\n"
     )
@@ -459,7 +454,7 @@ def test_set_gripper_records_phase_and_trace():
     assert driver.gripper == 0.0
     assert recorder.current["kind"] == "gripper"
     assert recorder.current["summary"]["open_ratio"] == 0.0
-    assert len(recorder.current["trajectory"]) == 1
+    assert recorder.current["trajectory"][-1]["t"] == driver.now
 
 
 def test_nudge_until_converges_along_x_with_scalar_probability():
@@ -490,18 +485,79 @@ def test_nudge_until_reverts_wrong_direction_and_moves_along_y():
     assert result.oscillation_count >= 0
 
 
-def test_vision_policy_context_exposes_rgbd_and_arm_but_no_ground_truth():
+def test_vision_policy_context_exposes_semantic_perception_and_arm_only():
     driver = FakeDriver()
     cfg = MonitorConfig(name="t", latency_ms=40, sample_interval_ms=20, cameras=["head"], resolution=(16, 12))
-    ctx = PolicyContext(driver, DelayedMonitorChannel(ScriptedBackend([(MonitorStatus.CONTINUE, 0.1, 0.0)]), cfg), SpyRecorder())
-    assert not hasattr(ctx, "locate")
+    ctx = PolicyContext(driver, DelayedMonitorChannel(ScriptedBackend([(MonitorStatus.CONTINUE, 0.1, 0.0)]), cfg))
+    assert ctx.locate_objects() == []
+    assert not hasattr(ctx, "get_camera_frame")
     # the policy-facing backend facade must not carry env/adapter/GT locate paths
     for leaked in ("env", "adapter", "locate", "objects", "evaluate_condition", "task_success", "_gt_state"):
         assert not hasattr(ctx._driver, leaked), leaked
-    frame = ctx.get_camera_frame("head_camera")
-    assert isinstance(frame, CameraFrame)
-    assert frame.camera == "head_camera" and frame.width == 4 and frame.height == 4
     ctx.select_arm("left")
     assert ctx.get_arm() == "left" and driver.selected_arm == "left"
     with pytest.raises(ValueError):
         ctx.select_arm("both")
+
+
+def test_vision_act_keyframes_capture_sample_delivery_and_brake_separately(tmp_path):
+    driver = FakeDriver()
+    driver.render_frames = lambda: {"head": np.full((12, 16, 3), round(driver.now * 100), np.uint8)}
+    cfg = MonitorConfig(name="test", latency_ms=60, sample_interval_ms=200, cameras=["head"], resolution=(16, 12))
+    recorder = TelemetryRecorder(str(tmp_path), {}, cfg, video=False)
+    backend = ScriptedBackend([(MonitorStatus.COMPLETE, 0.95, 0.05)])
+    ctx = PolicyContext(driver, DelayedMonitorChannel(backend, cfg), recorder)
+
+    result = ctx.act_until(Translate(axis="down"), "contact", speed=0.2)
+
+    assert result.stopped_by == "complete"
+    assert result.brake_overshoot_m > 0
+    frames = recorder.phases[0]["_kf_frames"]
+    assert frames["trigger_sample"]["head"][0, 0, 0] == 0
+    assert frames["trigger_deliver"]["head"][0, 0, 0] == 6
+    assert frames["settled"]["head"][0, 0, 0] == round(driver.now * 100)
+    assert frames["settled"]["head"][0, 0, 0] > 6
+
+
+def test_blocking_motion_renders_before_settled(tmp_path):
+    driver = FakeDriver()
+    render_times = []
+
+    def render():
+        render_times.append(driver.now)
+        return {"head": np.full((12, 16, 3), len(render_times), np.uint8)}
+
+    driver.render_frames = render
+    cfg = MonitorConfig(name="test", latency_ms=0, sample_interval_ms=500, cameras=["head"])
+    recorder = TelemetryRecorder(str(tmp_path), {}, cfg, video=False)
+    ctx = PolicyContext(driver, DelayedMonitorChannel(ScriptedBackend([]), cfg), recorder)
+    assert ctx.move_to(Pose3D(0.10, 0.0, 0.30), speed=0.2)
+    assert len(render_times) >= 5
+    assert render_times[-1] == driver.now
+    ctx.set_gripper(0.0)
+    assert render_times[-1] == driver.now
+    assert recorder.phases[-1]["_kf_frames"]["settled"]["head"][0, 0, 0] == len(render_times)
+
+
+def test_human_milestones_clear_latched_input_and_use_long_timeout():
+    class HumanInput:
+        def __init__(self):
+            self.pending = MonitorStatus.COMPLETE
+            self.requests = []
+
+        def clear_pending(self):
+            self.pending = None
+
+        def decide(self, frames, until, abort, *, timeout_s=1.0, default_status=MonitorStatus.CONTINUE):
+            self.requests.append((timeout_s, default_status))
+            return self.pending or default_status
+
+    human = HumanInput()
+    cfg = MonitorConfig(name="test", latency_ms=200, sample_interval_ms=250, cameras=["head"],
+                        extra={"check_timeout_ms": 8500})
+    backend = HumanMonitor(cfg, human.decide, milestone_input_fn=human.decide, clear_pending=human.clear_pending)
+    ctx = PolicyContext(FakeDriver(), DelayedMonitorChannel(backend, cfg))
+    assert ctx.check("still held").status is MonitorStatus.UNKNOWN
+    human.pending = MonitorStatus.COMPLETE
+    assert ctx.require("still held") is False
+    assert human.requests == [(8.5, MonitorStatus.UNKNOWN), (8.5, MonitorStatus.UNKNOWN)]

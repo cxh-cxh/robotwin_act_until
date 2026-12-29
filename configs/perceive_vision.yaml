@@ -1,4 +1,6 @@
 name: perceive_vision
-# Pure-vision runs: the policy perceives objects from RGB-D camera frames only. Synthetic locate bias/noise
-# are not used (there is no locate() path); no scripted object relocation by default.
+backend: grounding_dino
+endpoint: http://127.0.0.1:8765/detect
+conf_threshold: 0.30
+border_margin_px: 8
 perturbations: []

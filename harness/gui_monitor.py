@@ -61,7 +61,7 @@ class HumanFeedbackWindow:
         decision_timeout_s: float = 0.25,
         default_status: MonitorStatus = MonitorStatus.CONTINUE,
     ):
-        self.visible = set(visible_cameras or ["head_camera", "left_camera", "right_camera"])
+        self.visible = set(visible_cameras if visible_cameras is not None else (key for key, _ in CAMERAS))
         self.latency_ms = latency_ms
         self.title = title
         # Non-blocking human monitor: wait at most one sample interval for a key/click, else default_status.
@@ -72,6 +72,7 @@ class HumanFeedbackWindow:
         self._pending: Optional[MonitorStatus] = None
         self._waiting = False
         self._photos: dict[str, Any] = {}
+        self._black_photo = None
         self._init_error: Optional[BaseException] = None
         try:
             import tkinter as tk
@@ -115,7 +116,7 @@ class HumanFeedbackWindow:
         cam_col = tk.Frame(outer, bg=_BG)
         cam_col.pack(side=tk.LEFT, anchor="n")
         self.labels: dict[str, Any] = {}
-        placeholder = self._Image.fromarray(np.zeros((240, 320, 3), dtype=np.uint8))
+        photo = self._placeholder()
         for key, heading in CAMERAS:
             frame = tk.Frame(cam_col, bg=_BG)
             frame.pack(side=tk.TOP, pady=2)
@@ -129,7 +130,6 @@ class HumanFeedbackWindow:
                 font=("DejaVu Sans", 10, "bold"),
                 anchor="w",
             ).pack(fill=tk.X)
-            photo = self._ImageTk.PhotoImage(placeholder)
             lbl = tk.Label(frame, image=photo, bg="black", bd=1, relief=tk.SOLID)
             lbl.pack()
             lbl.image = photo
@@ -265,27 +265,31 @@ class HumanFeedbackWindow:
 
     # ------------------------------------------------------------------ RoboTwin CameraMonitor-compatible API
 
+    def _placeholder(self):
+        if self._black_photo is None:
+            self._black_photo = self._ImageTk.PhotoImage(image=self._Image.new("RGB", (320, 240)))
+        return self._black_photo
+
     def update(self, frames: dict[str, np.ndarray]) -> None:
         """Called by the task env on every render with {'head_camera': rgb, 'left_camera': rgb, ...}."""
         if not self.alive or self.root is None:
             return
-        changed = False
         try:
             for key, _ in CAMERAS:
-                rgb = frames.get(key)
+                rgb = frames.get(key) if key in self.visible else None
                 if rgb is None:
+                    photo = self._placeholder()
+                else:
+                    arr = np.ascontiguousarray(np.asarray(rgb, dtype=np.uint8)[:, :, :3])
+                    photo = self._ImageTk.PhotoImage(image=self._Image.fromarray(arr))
+                if self._photos.get(key) is photo:
                     continue
-                arr = np.ascontiguousarray(np.asarray(rgb, dtype=np.uint8)[:, :, :3])
-                image = self._Image.fromarray(arr)
-                photo = self._ImageTk.PhotoImage(image=image)
                 lbl = self.labels[key]
                 lbl.configure(image=photo)
                 lbl.image = photo
                 self._photos[key] = photo
-                changed = True
-            if changed:
-                self.root.update_idletasks()
-                self.root.update()
+            self.root.update_idletasks()
+            self.root.update()
         except self._tk.TclError:
             self.alive = False
         except Exception as exc:  # pragma: no cover - defensive
@@ -293,11 +297,23 @@ class HumanFeedbackWindow:
 
     # ------------------------------------------------------------------ HumanMonitor input_fn
 
+    def clear_pending(self) -> None:
+        """Flush queued GUI events before dropping all input from the previous phase."""
+        if self.alive and self.root is not None:
+            try:
+                self.root.update()
+            except self._tk.TclError:
+                self.alive = False
+        self._pending = None
+
     def wait_for_decision(
         self,
         frames: Optional[dict[str, np.ndarray]] = None,
         until_cond: str = "",
         abort_cond: Optional[str] = None,
+        *,
+        timeout_s: Optional[float] = None,
+        default_status: Optional[MonitorStatus] = None,
     ) -> MonitorStatus:
         """Non-blocking human verdict: wait at most decision_timeout_s, then return default_status (Continue).
 
@@ -312,6 +328,8 @@ class HumanFeedbackWindow:
                 return terminal_human_query(frames or {}, until_cond, abort_cond)
             raise RuntimeError(f"HumanFeedbackWindow is not available{detail}; no DISPLAY/Tk and no interactive TTY")
         tk = self._tk
+        timeout_s = self.decision_timeout_s if timeout_s is None else max(0.0, float(timeout_s))
+        default_status = self.default_status if default_status is None else default_status
         self._decision = None
         pending = self._pending
         self._pending = None
@@ -338,16 +356,16 @@ class HumanFeedbackWindow:
                 pass
         except tk.TclError:
             self.alive = False
-        deadline = time.monotonic() + self.decision_timeout_s
+        deadline = time.monotonic() + timeout_s
         while self.alive and self._decision is None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                self._decision = self.default_status
+                self._decision = default_status
                 default_used = True
                 break
             try:
                 self.status_label.configure(
-                    text=f"WAITING FOR YOUR VERDICT  (auto {self.default_status.value} in {remaining:.2f} s)",
+                    text=f"WAITING FOR YOUR VERDICT  (auto {default_status.value} in {remaining:.2f} s)",
                     fg="#ffd54a",
                 )
             except Exception:
@@ -359,12 +377,12 @@ class HumanFeedbackWindow:
                 break
             time.sleep(min(0.02, max(0.0, remaining)))
         self._waiting = False
-        status = self._decision if self._decision is not None else self.default_status
+        status = self._decision if self._decision is not None else default_status
         self._decision = None
         try:
             text = f"verdict: {status.value.upper()}"
             if default_used:
-                text += f" (default — no input within {self.decision_timeout_s * 1000:.0f} ms)"
+                text += f" (default — no input within {timeout_s * 1000:.0f} ms)"
             if self.latency_ms:
                 text += f"; stops the robot after {self.latency_ms:.0f} ms virtual latency"
             self.query_label.configure(text="between queries — wait for the next condition")

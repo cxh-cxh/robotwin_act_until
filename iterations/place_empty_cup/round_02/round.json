@@ -1,0 +1,17 @@
+{
+  "task": "place_empty_cup",
+  "round": 2,
+  "program": "policy_v2.py",
+  "program_sha256": "57e623ac8a39a0404f28b0ca8ee60bb391466455492b8972fdd67a53d3ca3980",
+  "seed": 1,
+  "robotwin_seed": 200000,
+  "exp_id": "iter02_coarse_head_seed1",
+  "monitor": "configs/monitor_human_head_only.yaml",
+  "perceive": "configs/perceive_vision.yaml",
+  "status": "awaiting_human_start",
+  "comparison": "iter01_coarse_head_seed1",
+  "hypothesis": "One slow horizontal correction after carrying reduces the EE-to-anchor XY residual at placement descent relative to round 1 (36.0 mm).",
+  "tmux": "robotwin_iter02_coarse_head",
+  "source_run": "/home/agilex/robotwin_act_until/runs/place_empty_cup/iter02_coarse_head_seed1",
+  "log": "/home/agilex/robotwin_act_until/runs/pilot_logs/iter02_coarse_head_seed1.log"
+}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -90,7 +91,9 @@ class TelemetryRecorder:
         self._by_id: dict[int, dict[str, Any]] = {}
         self._current: Optional[dict[str, Any]] = None
         self.probe_history: list[dict[str, Any]] = []
+        self.perception: list[dict[str, Any]] = []
         self._latest_obs: Optional[dict[str, np.ndarray]] = None
+        self._latest_obs_time: Optional[float] = None
         self._latest_time = 0.0
         self._latest_ee = [0.0, 0.0, 0.0]
         self._latest_speed = 0.0
@@ -174,6 +177,8 @@ class TelemetryRecorder:
         self._trigger_ee = None
         self._settled_time = None
         self._last_sample_time = None
+        self._latest_obs = None
+        self._latest_obs_time = None
 
     def observe(self, phase_id: int, sim_time: float, ee_pose: Any, speed: float, frames: Optional[dict[str, np.ndarray]] = None) -> None:
         phase = self._by_id.get(phase_id)
@@ -193,6 +198,7 @@ class TelemetryRecorder:
         self._latest_speed = float(speed)
         if frames is not None:
             self._latest_obs = frames
+            self._latest_obs_time = float(sim_time)
             if "phase_start" not in phase["_kf_frames"]:
                 phase["_kf_frames"]["phase_start"] = frames
         self._emit_video(float(sim_time))
@@ -276,13 +282,13 @@ class TelemetryRecorder:
                 frame = phase["_sample_frames"].get(round(float(sample_time_s), 6))
                 if frame is not None:
                     phase["_kf_frames"]["trigger_sample"] = frame
-            if self._latest_obs is not None:
+            if self._latest_obs_time == self._latest_time and self._latest_obs:
                 phase["_kf_frames"]["trigger_deliver"] = self._latest_obs
             self._emit_video(float(self._latest_time), force=True)
         elif name == "settled":
             self._settled_time = float(self._latest_time)
             phase["keyframe_events"]["settled_time_s"] = round(float(self._latest_time), 6)
-            if self._latest_obs is not None:
+            if self._latest_obs_time == self._latest_time and self._latest_obs:
                 phase["_kf_frames"]["settled"] = self._latest_obs
             self._emit_video(float(self._latest_time), force=True)
 
@@ -493,6 +499,31 @@ class TelemetryRecorder:
 
     # ------------------------------------------------------------------ finish / files
 
+    def record_perception(self, query, frame, detections, anchors, table_z, *, sim_time=None, error=None):
+        """Save an off-line detector view; never feed it to the human monitor or its HUD."""
+        image = Image.fromarray(frame.rgb)
+        draw = ImageDraw.Draw(image)
+        for detection in detections if isinstance(detections, list) else ():
+            try:
+                x0, y0, x1, y1 = map(int, detection["bbox_xyxy"])
+                if x1 >= x0 and y1 >= y0:
+                    draw.rectangle((x0, y0, x1, y1), outline="#ffad49", width=1)
+            except (KeyError, ValueError, TypeError, OverflowError):
+                continue
+        for anchor in anchors:
+            x0, y0, x1, y1 = anchor.bbox_xyxy
+            draw.rectangle((x0, y0, x1 - 1, y1 - 1), outline="#45ff9a", width=2)
+            score = "" if anchor.confidence is None else f" {anchor.confidence:.2f}"
+            draw.text((x0, max(0, y0 - 12)), f"{anchor.label}{score}", fill="#45ff9a", font=self._font(11))
+        path = Path("perception") / f"{len(self.perception) + 1:03d}_{_sanitize(frame.camera)}.png"
+        (self.out_dir / path.parent).mkdir(exist_ok=True)
+        image.save(self.out_dir / path)
+        self.perception.append({
+            "query": query, "camera": frame.camera, "sim_time_s": sim_time, "table_z": table_z,
+            "detections": detections, "anchors": [asdict(anchor) for anchor in anchors],
+            "image": path.as_posix(), "error": error,
+        })
+
     @staticmethod
     def _clean_phase(phase: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in phase.items() if not str(k).startswith("_")}
@@ -515,6 +546,7 @@ class TelemetryRecorder:
             "monitor": self.cfg.to_dict(),
             "success": bool(success),
             "probe_history": self.probe_history,
+            "perception": self.perception,
             "phases": [self._clean_phase(p) for p in self.phases],
         }
         (self.out_dir / "telemetry.json").write_text(json.dumps(telemetry, ensure_ascii=False, indent=2), encoding="utf-8")
