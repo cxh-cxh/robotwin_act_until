@@ -23,7 +23,7 @@ This design introduces a deterministic Python iteration harness that isolates th
 - **Zero unrelated skills/plugins**: Ambient parent `.opencode/skills/`, `.agents/skills/`, global skills, extensions, and MCP servers are strictly disabled.
 - **Full historical code & result visibility**: In round *k*, the agent sees all previous frozen policy versions (`policy_v0.py` .. `policy_v{k-1}.py`) and all prior round results (`round.json`, `observations.md`, `human_feedback.md`, compressed `telemetry_digest.json`, plus keyframe/perception images).
 - **Hard anti-leakage boundary**: The agent physically cannot read `legacy_gt/`, `harness/`, `services/`, or raw simulator truth.
-- **Token efficiency & accounting**: Compress 393 KB `telemetry.json` to ~3–5 KB `telemetry_digest.json`; default visual inspection to the latest round's keyframes/perception PNGs; record exact per-round `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, and `cost` in `round.json`.
+- **Token efficiency & accounting**: Split the monolithic 393 KB `telemetry.json` into a neutral ~2–3 KB index (`telemetry_digest.json`: episode meta, perception records, runner phase summaries, and keyframe paths/timestamps — no hand-engineered diagnostic hints) plus compact per-phase raw files (`raw/phase_XX_trajectory.csv` and `raw/phase_XX_samples.jsonl`) so the coding agent autonomously inspects only the keyframes, phases, and trajectory slices it actually needs; record exact per-round `input_tokens`, `cached_tokens`, `output_tokens`, `total_tokens`, and `cost` in `round.json`.
 - **Dual-host execution & clean sync**:
   - `--exec-mode ssh` (Windows host running GPT/Gemini subscription CLIs -> deterministic SSH/scp to `agilex-1`).
   - `--exec-mode local` (running directly on `agilex-1` for open-source/local models, with no Tailscale/SSH hop).
@@ -74,19 +74,24 @@ This design introduces a deterministic Python iteration harness that isolates th
 
 All new modules live under `harness/` (plus a small TypeScript path-guard file for `pi`) without altering existing runner or policy API behavior.
 
-### 5.1 Telemetry Digest (`harness/telemetry_digest.py`)
-Converts `telemetry.json` (~393 KB) + `meta.json` + `human_feedback.md` into `telemetry_digest.json` (~3–5 KB), preserving every diagnostic signal required by `docs/CODING_AGENT_ITERATION_PROMPT.md` §4:
-- **Episode metadata**: `task`, `seed`, `robotwin_seed`, `exp_id`, `policy`, `monitor` config summary, `task_success` (`meta.json`'s `success`), `episode_status` / `error`, `episode_time_s`, `arm`.
-- **Perception records**: For each call in `telemetry.perception`: `query`, `camera`, `sim_time_s`, `table_z`, `image` (relative path), top detections (`label`, `score`, `bbox_xyxy`), resolved `anchors` (`label`, `center`, `top_z`, `bottom_z`, `bbox_size`, `confidence`, `on_border`, `valid_depth_ratio`), and `error`.
-- **Per-phase compact summary**: For each phase in `telemetry.phases`:
-  - `phase_id`, `phase_name`, `kind`, `until`, `abort_if`, `stopped_by`, `elapsed_s`.
-  - Poses (rounded to 4 decimals): `start_pose`, `trigger_sample_pose` (nearest trajectory sample to `trigger_sample_time_s`), `trigger_pose` (at delivery), `final_pose`.
-  - Timing & dynamics: `trigger_sample_time_s`, `trigger_deliver_time_s`, `settled_time_s`, `sample_to_deliver_disp_m` (Euclidean EE displacement between `trigger_sample_pose` and `trigger_pose`), `brake_overshoot_m`.
-  - Anchor-relative residuals: for each resolved perception anchor, XY distance from phase `final_pose` to anchor `center` (in mm), making placement/grasp offset immediately legible without reading trajectories.
-  - Monitor sample summary: `num_checks`, status counts (`continue`, `complete`, `abort`, `unknown`), `min_prob`, `max_prob`, `oscillation_count`, `unknown_ratio`, and the last non-continue or terminal delivered sample.
-  - Keyframes: relative path to `keyframes/phase_XX_<name>.png`, `keyframe_events`, and explicit `fallback_frames` list (flagging any missing/fallback panel so the agent never cites fallback images as trigger evidence).
-- **Recommended visual inspection list**: Automatically selects the highest-value images for the latest round (perception PNGs + keyframes of phases that were `abort`, `timeout`, `limit`, `ik_fail`, `act_until`, or `check`/`require`, capped by default at 4 keyframes + perception PNGs).
-- **Human feedback**: Raw text of `human_feedback.md` plus a boolean `has_written_notes` flag (distinguishing template-only files from actual operator notes).
+### 5.1 Neutral Telemetry Index & On-Demand Raw Split (`harness/telemetry_digest.py`)
+Splits the monolithic `telemetry.json` (~393 KB, 21,766 indented lines) into a **neutral, lightweight index** (`telemetry_digest.json`, ~2–3 KB) plus **compact per-phase raw files** under `raw/`, without injecting hand-engineered diagnostic heuristics (such as pre-computed anchor residuals or cherry-picked image recommendations) so the coding agent decides for itself which keyframes and trajectory/sample points to inspect:
+
+- **`telemetry_digest.json` (neutral index, ~2–3 KB)**:
+  - **Episode metadata**: `task`, `seed`, `robotwin_seed`, `exp_id`, `policy`, `monitor` config summary, `task_success` (`meta.json`'s `success`), `episode_status` / `error`, `episode_time_s`, `arm`.
+  - **Perception records**: For each call in `telemetry.perception`: `query`, `camera`, `sim_time_s`, `table_z`, `image` (relative path), detections (`label`, `score`, `bbox_xyxy`), resolved `anchors` (`label`, `center`, `top_z`, `bottom_z`, `bbox_size`, `confidence`, `on_border`, `valid_depth_ratio`), and `error`.
+  - **Per-phase index** (verbatim runner summary + file/timestamp pointers only):
+    - `phase_id`, `phase_name`, `kind`, `until`, `abort_if`, `start_time_s`, `stopped_by`, `elapsed_s`, `brake_overshoot_m`, `num_checks`, `min_prob`, `max_prob`, `oscillation_count`, `unknown_ratio`.
+    - Runner-recorded boundary poses (`start_pose`, `trigger_pose`, `final_pose`, rounded to 4 decimals).
+    - Keyframe metadata: relative path `keyframes/phase_XX_<name>.png`, `keyframe_events` timestamps (`phase_start_time_s`, `trigger_sample_time_s`, `trigger_deliver_time_s`, `settled_time_s`), and explicit `fallback_frames` list (so the agent knows which panels are fallback frames).
+    - On-demand raw pointers: `trajectory_file` (`raw/phase_XX_trajectory.csv`), `trajectory_points` (row count), `samples_file` (`raw/phase_XX_samples.jsonl`, if non-empty), `samples_count`.
+  - **Human feedback**: Relative path `human_feedback.md` and `has_written_notes` flag (distinguishing empty template from operator notes).
+- **Per-phase compact raw files (`raw/`)**:
+  - `raw/phase_XX_trajectory.csv`: compact `t,x,y,z,speed` (1 line per tick, ~100–400 lines per phase instead of 21,766 lines of indented JSON).
+  - `raw/phase_XX_samples.jsonl`: one JSON object per line for each monitor sample in that phase (omitting the redundant top-level `probe_history`).
+- **On-demand lookup by the agent**:
+  - Works across **all** backends (`pi`, `codex`, `opencode`): the agent reads `telemetry_digest.json` first, then autonomously opens whichever `keyframes/*.png`, `perception/*.png`, or line range of `raw/phase_XX_trajectory.csv` / `raw/phase_XX_samples.jsonl` it needs via standard `read` (`offset`/`limit`).
+  - For `pi`, `harness/pi_path_guard.ts` can additionally expose one minimal read-only helper tool `query_trajectory(round, phase_id, t_min?, t_max?, stride?)` scoped strictly inside `<sandbox>` so time-window queries take a single tiny tool call instead of paging CSV lines.
 
 ### 5.2 Stateless Per-Round Sandbox (`harness/iter_sandbox.py`)
 Creates a fresh temporary directory per invocation (via `tempfile.mkdtemp(prefix="rt_sandbox_")`, strictly outside `C:\Users\cxh17\Documents\Research` and outside `/home/agilex/robotwin_act_until`):
@@ -102,11 +107,14 @@ Creates a fresh temporary directory per invocation (via `tempfile.mkdtemp(prefix
 │   ├── round_01/
 │   │   ├── policy_v1.py
 │   │   ├── round.json
-│   │   ├── telemetry_digest.json
+│   │   ├── telemetry_digest.json   # neutral index (phase summaries + keyframe paths/timestamps + raw pointers)
 │   │   ├── observations.md
 │   │   ├── human_feedback.md
-│   │   ├── keyframes/        # copied/linked; latest round inspected by default
-│   │   └── perception/
+│   │   ├── keyframes/              # all phase keyframes; agent chooses which to inspect
+│   │   ├── perception/
+│   │   └── raw/                    # on-demand compact per-phase CSV/JSONL (trajectory & samples)
+│   │       ├── phase_01_trajectory.csv
+│   │       └── ...
 │   └── round_02/
 │       └── ...
 └── out/                      # writable target directory for this invocation
@@ -117,11 +125,11 @@ Creates a fresh temporary directory per invocation (via `tempfile.mkdtemp(prefix
 ```
 
 Key isolation rules:
-- Raw `telemetry.json` (~393 KB) is **not** copied into `<sandbox>` (only `telemetry_digest.json`).
+- Monolithic raw `telemetry.json` (~393 KB indented) is **not** copied into `<sandbox>`; instead, each round gets `telemetry_digest.json` (neutral index + keyframe locations) plus on-demand compact per-phase `raw/phase_XX_trajectory.csv` and `raw/phase_XX_samples.jsonl`.
 - `legacy_gt/`, `harness/`, `services/`, `configs/`, and `.git/` are never present in `<sandbox>`.
 - Prompt discipline:
   - System prompt is minimal (~250 words), defining the role, exact output file contract in `out/`, evidence-boundary rules (distinguish machine facts vs human notes; do not cite fallback frames; do not infer keypresses from default Continue/Unknown), and API constraints.
-  - User prompt lists the exact files present, tells the agent to review **all** historical `policy_v*.py`, `observations.md`, and `telemetry_digest.json`, and to visually inspect only the **latest round's** `recommended_images` (plus `initial_frame.png` on round 1) unless a specific cross-round visual comparison is needed.
+  - User prompt lists the exact files present, tells the agent to review **all** historical `policy_v*.py`, `observations.md`, and `telemetry_digest.json`, and to inspect only the specific keyframes and `raw/` trajectory/sample slices it actually needs to diagnose the failure (without bulk-reading all images or all trajectories).
 - On round 1 (no completed rounds yet), `history/` contains only `policy_v0.py`, and the agent only produces `out/policy_next.py` and `out/proposal.json`.
 
 ### 5.3 Pluggable Stateless Agent Backends (`harness/agent_backends.py`)
@@ -149,7 +157,7 @@ Defines a small `AgentBackend` protocol returning `AgentRunResult(exit_code, usa
        --sandbox workspace-write --skip-git-repo-check \
        --cd <sandbox> --json [--model <M>] <combined_prompt>
      ```
-   - Uses `-i <img_path>` for recommended latest-round images (or lets Codex read inside `<sandbox>`).
+   - Uses `-i <img_path>` only when explicitly requested (otherwise Codex inspects chosen images inside `<sandbox>` on demand).
    - Parses `turn.completed.usage` (`input_tokens`, `cached_input_tokens`, `output_tokens`).
    - *Isolation note (our call)*: `codex exec --sandbox workspace-write` restricts writes to `<sandbox>` but does not chroot reads on host OS. The harness logs an explicit warning when `codex` is used, and recommends `pi` (default) for strict blind/anti-leakage benchmark runs.
 
@@ -235,7 +243,7 @@ Preserves all existing fields in `iterations/place_empty_cup/round_01/round.json
 - Approach A: deterministic Python orchestrator + headless stateless per-round sandbox.
 - Primary backend: `pi` with cross-platform `pi_path_guard.ts`; optional backends: `codex` and `opencode`.
 - Dual-host transport (`local` on `agilex-1`, `ssh` from Windows -> `agilex-1`) plus tar-over-SSH `sync` helper.
-- Agent sees all historical code versions and all historical run results/digests, zero session history, zero unrelated skills, and inspects only latest-round images by default.
+- Agent sees all historical code versions and all historical run results (`telemetry_digest.json` neutral index with keyframe paths/timestamps + on-demand `raw/phase_XX_trajectory.csv` and `raw/phase_XX_samples.jsonl` + all keyframes/perception PNGs), zero session history, zero unrelated skills, and autonomously decides which keyframes and trajectory points to inspect (no pre-computed diagnostic shortcuts).
 - Two minimal, non-semantic observability hooks in `harness/runner.py` (`[runner] READY` stdout marker + `episode_status: "ready_aborted"` / `started: false` in `meta.json`) for race-free SSH READY polling and abort classification.
 - Hard read+write isolation enforced via `pi_path_guard.ts` on `pi` (default); optional `codex`/`opencode` adapters explicitly warn that OS-level read isolation is weaker than `pi`.
 - Deterministic unseen-seed confirmation on first success (reusing passing `policy_vN.py` with zero LLM calls); terminal rounds stop after `collect` + `digest` without extra LLM post-mortem; `ready_aborted`/`infra_error` halts `iterate` and supports `run-round --retry` in-place with a new `exp_id` suffix and `failed_attempts` audit log.
