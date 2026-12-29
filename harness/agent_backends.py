@@ -105,7 +105,8 @@ def parse_usage_from_jsonl(
         if backend == "pi":
             msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
             usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else ev.get("usage")
-            if isinstance(usage, dict) and (ev_type in ("message_end", "turn_end") or msg.get("role") == "assistant"):
+            # Count only message_end (avoid double-counting turn_end / message_start which repeat the same usage)
+            if isinstance(usage, dict) and ev_type == "message_end":
                 i_tok = _as_int(usage.get("input") or usage.get("input_tokens"))
                 c_tok = _as_int(usage.get("cacheRead") or usage.get("cached_input_tokens"))
                 o_tok = _as_int(usage.get("output") or usage.get("output_tokens"))
@@ -286,6 +287,9 @@ def run_agent_backend(
         provider=provider,
         prompt_override=prompt_override,
     )
+    resolved_exe = shutil.which(argv[0])
+    if resolved_exe:
+        argv = [resolved_exe, *argv[1:]]
     t0 = time.monotonic()
     try:
         proc = runner(

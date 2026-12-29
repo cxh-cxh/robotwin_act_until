@@ -177,6 +177,8 @@ def _setup_fake_human_episode(tmp_path, monkeypatch, *, start_ok: bool):
     class _FakeGui:
         def __init__(self, **kwargs):
             self.closed = False
+            self.alive = True
+            self._init_error = None
 
         def wait_for_start(self):
             return start_ok
@@ -239,3 +241,46 @@ def test_run_episode_ready_gate_started_true_preserves_ok_status(tmp_path, monke
     meta = json.loads((tmp_path / "runs" / "place_empty_cup" / "test_ok" / "meta.json").read_text(encoding="utf-8"))
     assert meta["started"] is True
     assert meta["episode_status"] == "ok"
+
+
+def test_run_episode_broken_gui_marks_infra_error_not_ready_aborted(tmp_path, monkeypatch, capsys):
+    import harness.gui_monitor as gui_mod
+
+    policy, monitor = _setup_fake_human_episode(tmp_path, monkeypatch, start_ok=False)
+
+    class _DeadGui:
+        def __init__(self, **kwargs):
+            self.alive = False
+            self._init_error = "TclError: no display name"
+
+        def wait_for_start(self):
+            raise AssertionError("wait_for_start must not be called when GUI is dead")
+
+        def wait_for_decision(self, *args, **kwargs):
+            return None
+
+        def clear_pending(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(gui_mod, "HumanFeedbackWindow", _DeadGui)
+    run_episode(
+        task="place_empty_cup",
+        policy_path=str(policy),
+        monitor_path=str(monitor),
+        perceive_path=None,
+        seed=1,
+        exp_id="test_dead_gui",
+        runs_root=str(tmp_path / "runs"),
+        video=False,
+        verbose=False,
+        human_ready_gate=True,
+    )
+    out = capsys.readouterr().out
+    assert "[runner] READY" not in out
+    meta = json.loads((tmp_path / "runs" / "place_empty_cup" / "test_dead_gui" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["started"] is False
+    assert meta["episode_status"] == "infra_error"
+    assert "no display" in str(meta["error"])

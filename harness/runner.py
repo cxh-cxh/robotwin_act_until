@@ -233,9 +233,15 @@ def run_episode(
     error: Optional[str] = None
     success = False
     start_ok = True
+    gui_init_failed = False
     if gui is not None and human_ready_gate:
-        print(f"[runner] READY exp_id={exp_id}", flush=True)
-        start_ok = gui.wait_for_start()
+        if not getattr(gui, "alive", True):
+            gui_init_failed = True
+            start_ok = False
+            error = f"HumanFeedbackWindow init failed: {getattr(gui, '_init_error', 'GUI not alive')}"
+        else:
+            print(f"[runner] READY exp_id={exp_id}", flush=True)
+            start_ok = gui.wait_for_start()
     try:
         if start_ok:
             module.run_policy(ctx, task_info)
@@ -246,7 +252,7 @@ def run_episode(
             traceback.print_exc()
         success = False
         if strict:
-            recorder.finish(success=False, extra={"episode_status": "policy_error", "error": error})
+            recorder.finish(success=False, extra={"started": bool(start_ok), "episode_status": "policy_error", "error": error})
             driver.close()
             if gui is not None:
                 gui.close()
@@ -254,7 +260,12 @@ def run_episode(
     final_ee = None
     if driver.arm is not None:
         final_ee = driver.get_ee_pose().to_list()
-    episode_status = "ready_aborted" if not start_ok else ("ok" if error is None else "policy_error")
+    if gui_init_failed:
+        episode_status = "infra_error"
+    elif not start_ok:
+        episode_status = "ready_aborted"
+    else:
+        episode_status = "ok" if error is None else "policy_error"
     extra = {
         "started": bool(start_ok),
         "episode_status": episode_status,

@@ -12,22 +12,49 @@ import * as path from "node:path";
 export function checkSandboxPath(rootDir: string, rawPath: string, mode: "read" | "write"): { allowed: boolean; resolved: string; reason?: string } {
   const realRoot = fs.realpathSync(path.resolve(rootDir));
   const targetBase = mode === "write" ? path.join(realRoot, "out") : realRoot;
-  const candidate = path.resolve(realRoot, rawPath || ".");
+  if (rawPath && rawPath.includes("\0")) {
+    return { allowed: false, resolved: "", reason: `Blocked null byte in path: ${rawPath}` };
+  }
 
-  const resolveExistingReal = (p: string): string => {
-    const suffix: string[] = [];
-    let cur = p;
-    while (!fs.existsSync(cur)) {
-      const parent = path.dirname(cur);
-      if (parent === cur) break;
-      suffix.unshift(path.basename(cur));
-      cur = parent;
+  // Resolve symlinks component-by-component using lstatSync/readlinkSync so dangling symlinks cannot escape.
+  const resolveWithDanglingSymlinks = (inputPath: string): string => {
+    let cur = path.resolve(realRoot, inputPath || ".");
+    for (let hops = 0; hops < 40; hops++) {
+      const parsed = path.parse(cur);
+      const rest = cur.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
+      let built = parsed.root;
+      let expanded = false;
+      for (let i = 0; i < rest.length; i++) {
+        built = path.join(built, rest[i]);
+        let st: fs.Stats | null = null;
+        try {
+          st = fs.lstatSync(built);
+        } catch {
+          st = null;
+        }
+        if (st && st.isSymbolicLink()) {
+          const linkTarget = fs.readlinkSync(built);
+          const resolvedLink = path.resolve(path.dirname(built), linkTarget);
+          const tail = rest.slice(i + 1);
+          cur = tail.length ? path.join(resolvedLink, ...tail) : resolvedLink;
+          expanded = true;
+          break;
+        }
+      }
+      if (!expanded) {
+        return cur;
+      }
     }
-    const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
-    return suffix.length ? path.join(baseReal, ...suffix) : baseReal;
+    throw new Error(`Too many symlink levels while resolving ${inputPath}`);
   };
 
-  const resolved = resolveExistingReal(candidate);
+  let resolved: string;
+  try {
+    resolved = resolveWithDanglingSymlinks(rawPath);
+  } catch (err: any) {
+    return { allowed: false, resolved: "", reason: String(err?.message || err) };
+  }
+
   const normBase = process.platform === "win32" ? targetBase.toLowerCase() : targetBase;
   const normResolved = process.platform === "win32" ? resolved.toLowerCase() : resolved;
   const rel = path.relative(normBase, normResolved);

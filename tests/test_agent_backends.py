@@ -171,7 +171,7 @@ def test_pi_path_guard_extension_blocks_escapes_and_exposes_query_trajectory(tmp
     guard_path = REPO_ROOT / "harness" / "pi_path_guard.ts"
     assert guard_path.exists()
     text = guard_path.read_text(encoding="utf-8")
-    for token in ("ROBOTWIN_SANDBOX_ROOT", "realpathSync", "tool_call", "query_trajectory", "out"):
+    for token in ("ROBOTWIN_SANDBOX_ROOT", "lstatSync", "readlinkSync", "tool_call", "query_trajectory", "out"):
         assert token in text
 
     # Also verify path-confinement logic directly via Node.js if available
@@ -204,3 +204,32 @@ console.log("OK");
 """
         proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr + proc.stdout
+
+
+def test_parse_usage_pi_does_not_double_count_turn_end_and_message_end():
+    trace = "\n".join(
+        [
+            json.dumps({"type": "message_start", "message": {"role": "assistant", "usage": {"input": 1000, "output": 0, "totalTokens": 1000, "cost": {"total": 0.01}}}}),
+            json.dumps({"type": "message_end", "message": {"role": "assistant", "usage": {"input": 1000, "output": 200, "cacheRead": 300, "totalTokens": 1500, "cost": {"total": 0.012}}}}),
+            json.dumps({"type": "turn_end", "message": {"role": "assistant", "usage": {"input": 1000, "output": 200, "cacheRead": 300, "totalTokens": 1500, "cost": {"total": 0.012}}}}),
+        ]
+    )
+    u = parse_usage_from_jsonl("pi", trace, model="gpt-5")
+    assert u.input_tokens == 1000
+    assert u.cached_tokens == 300
+    assert u.output_tokens == 200
+    assert u.total_tokens == 1500
+    assert u.cost_usd == pytest.approx(0.012)
+
+
+def test_run_agent_backend_resolves_windows_cmd_shim_via_which(tmp_path, monkeypatch):
+    sb = _dummy_sandbox(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda cmd: r"C:\Users\u\AppData\Roaming\npm\pi.cmd" if cmd == "pi" else None)
+    seen = {}
+
+    def _fake_run(argv, **kwargs):
+        seen["exe"] = argv[0]
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    run_agent_backend("pi", sb, runner=_fake_run)
+    assert seen["exe"] == r"C:\Users\u\AppData\Roaming\npm\pi.cmd"

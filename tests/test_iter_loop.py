@@ -344,3 +344,57 @@ def test_iterate_resumes_existing_round02_awaiting_human_start(tmp_path):
     assert (repo / "iterations" / "place_empty_cup" / "round_03" / "policy_v3.py").exists()
     assert len(t_done.launched) == 1
     assert run_cli(["--help"]) == 0
+
+
+def test_propose_rejects_no_code_change_on_round1_and_string_bool_and_nonzero_exit_atomically(tmp_path):
+    repo = _init_repo(tmp_path)
+
+    # (a) no_code_change=True on round 1 -> rejected without creating round_01/
+    def _bad_no_change(backend, sandbox, **kwargs):
+        (sandbox.out_dir / "proposal.json").write_text(
+            json.dumps({"hypothesis": "h", "target_stage": "s", "expected_observable": "o", "seed_mode": "next_seed", "no_code_change": True}),
+            encoding="utf-8",
+        )
+        return AgentRunResult(exit_code=0, usage=AgentUsage(backend=backend, calls=1, total_tokens=10), raw_trace="", stderr="")
+
+    with pytest.raises(RuntimeError, match="validation"):
+        cmd_propose(repo, "place_empty_cup", backend="pi", backend_runner=_bad_no_change)
+    assert not (repo / "iterations" / "place_empty_cup" / "round_01").exists()
+
+    # (b) string "false" for no_code_change -> rejected (must be boolean)
+    def _str_bool(backend, sandbox, **kwargs):
+        (sandbox.out_dir / "policy_next.py").write_text(VALID_POLICY_V1, encoding="utf-8")
+        (sandbox.out_dir / "proposal.json").write_text(
+            json.dumps({"hypothesis": "h", "target_stage": "s", "expected_observable": "o", "seed_mode": "next_seed", "no_code_change": "false"}),
+            encoding="utf-8",
+        )
+        return AgentRunResult(exit_code=0, usage=AgentUsage(backend=backend, calls=1, total_tokens=10), raw_trace="", stderr="")
+
+    with pytest.raises(RuntimeError, match="validation"):
+        cmd_propose(repo, "place_empty_cup", backend="pi", backend_runner=_str_bool)
+
+    # (c) non-zero backend exit code -> rejected even if files exist
+    def _nonzero_exit(backend, sandbox, **kwargs):
+        (sandbox.out_dir / "policy_next.py").write_text(VALID_POLICY_V1, encoding="utf-8")
+        (sandbox.out_dir / "proposal.json").write_text(
+            json.dumps({"hypothesis": "h", "target_stage": "s", "expected_observable": "o", "seed_mode": "next_seed", "no_code_change": False}),
+            encoding="utf-8",
+        )
+        return AgentRunResult(exit_code=1, usage=AgentUsage(backend=backend, calls=1, total_tokens=10), raw_trace="", stderr="crash")
+
+    with pytest.raises(RuntimeError, match="validation"):
+        cmd_propose(repo, "place_empty_cup", backend="pi", backend_runner=_nonzero_exit)
+    assert not (repo / "iterations" / "place_empty_cup" / "round_01").exists()
+
+
+def test_run_round_refuses_already_active_awaiting_human_start(tmp_path):
+    repo = _init_repo(tmp_path)
+    r1 = repo / "iterations" / "place_empty_cup" / "round_01"
+    r1.mkdir(parents=True)
+    (r1 / "policy_v1.py").write_text(VALID_POLICY_V1, encoding="utf-8")
+    (r1 / "round.json").write_text(
+        json.dumps({"task": "place_empty_cup", "round": 1, "program": "policy_v1.py", "program_sha256": sha256_file(r1 / "policy_v1.py"), "seed": 1, "exp_id": "e1", "status": "awaiting_human_start"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="already active|awaiting_human_start"):
+        cmd_run_round(repo, "place_empty_cup", round_num=1, transport=_FakeTransport())

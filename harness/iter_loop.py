@@ -140,10 +140,15 @@ def _validate_sandbox_outputs(
     out_dir: Path,
     *,
     needs_observations: bool,
+    has_prior_round: bool,
+    exit_code: int = 0,
 ) -> tuple[list[str], Optional[dict[str, Any]], bool]:
     errors: list[str] = []
     proposal: Optional[dict[str, Any]] = None
     no_code_change = False
+
+    if exit_code != 0:
+        errors.append(f"Agent CLI exited with non-zero exit code {exit_code}.")
 
     prop_path = out_dir / "proposal.json"
     if not prop_path.exists():
@@ -155,7 +160,13 @@ def _validate_sandbox_outputs(
                 errors.append("`out/proposal.json` must be a JSON object.")
                 proposal = None
             else:
-                no_code_change = bool(proposal.get("no_code_change", False))
+                raw_ncc = proposal.get("no_code_change", False)
+                if not isinstance(raw_ncc, bool):
+                    errors.append("`no_code_change` in `out/proposal.json` must be a boolean (true/false).")
+                else:
+                    no_code_change = raw_ncc
+                    if no_code_change and not has_prior_round:
+                        errors.append("`no_code_change: true` is invalid when no prior round exists.")
                 seed_mode = proposal.get("seed_mode", "next_seed")
                 if seed_mode not in ("reuse_failed", "next_seed"):
                     errors.append(f"Invalid `seed_mode` in `out/proposal.json`: {seed_mode!r}.")
@@ -274,8 +285,12 @@ def cmd_propose(
             print(f"[iter_loop] WARNING: {w}", file=sys.stderr)
 
         needs_obs = sandbox.needs_observations_for_round is not None
+        has_prior = bool(rounds)
         errors, proposal, require_policy = _validate_sandbox_outputs(
-            sandbox.out_dir, needs_observations=needs_obs
+            sandbox.out_dir,
+            needs_observations=needs_obs,
+            has_prior_round=has_prior,
+            exit_code=int(res1.exit_code),
         )
         if errors:
             repair_prompt = build_repair_prompt(
@@ -292,16 +307,33 @@ def cmd_propose(
             traces.append(res2.raw_trace or "")
             total_usage = total_usage.merge(res2.usage)
             errors, proposal, require_policy = _validate_sandbox_outputs(
-                sandbox.out_dir, needs_observations=needs_obs
+                sandbox.out_dir,
+                needs_observations=needs_obs,
+                has_prior_round=has_prior,
+                exit_code=int(res2.exit_code),
             )
 
         if errors or proposal is None:
             raise RuntimeError("Agent output failed validation after retry:\n" + "\n".join(errors))
 
-        # All outputs validated: now commit atomically into agent_workspace/ and iterations/
+        # Resolve all source paths BEFORE mutating agent_workspace/ or iterations/
         ws_dir = repo_root / "agent_workspace" / task
         iter_dir = repo_root / "iterations" / task
         next_round = sandbox.next_round
+        no_code_change = bool(proposal.get("no_code_change", False))
+        src_pol: Optional[Path] = None
+        if no_code_change:
+            prev_round_dir, prev_meta = rounds[-1][1], rounds[-1][2]
+            program_name = str(prev_meta["program"])
+            src_pol = prev_round_dir / program_name
+            if not src_pol.exists():
+                src_pol = ws_dir / program_name
+            if not src_pol.exists():
+                raise RuntimeError(f"Previous policy {program_name!r} not found for no_code_change replay.")
+        else:
+            next_ver = _max_policy_version(repo_root, task, rounds) + 1
+            program_name = f"policy_v{next_ver}.py"
+
         next_round_dir = iter_dir / f"round_{next_round:02d}"
         next_round_dir.mkdir(parents=True, exist_ok=True)
 
@@ -314,22 +346,12 @@ def cmd_propose(
         if fb_src.exists() and fb_src.read_text(encoding="utf-8").strip():
             shutil.copy2(fb_src, ws_dir / "feedback_profile.md")
 
-        no_code_change = bool(proposal.get("no_code_change", False))
-        if no_code_change:
-            if not rounds:
-                raise RuntimeError("no_code_change=true is invalid when no prior round exists.")
-            prev_round_dir, prev_meta = rounds[-1][1], rounds[-1][2]
-            program_name = str(prev_meta["program"])
-            src_pol = prev_round_dir / program_name
-            if not src_pol.exists():
-                src_pol = ws_dir / program_name
+        if no_code_change and src_pol is not None:
             shutil.copy2(src_pol, next_round_dir / program_name)
             ws_pol = ws_dir / program_name
             if not ws_pol.exists():
                 shutil.copy2(src_pol, ws_pol)
         else:
-            next_ver = _max_policy_version(repo_root, task, rounds) + 1
-            program_name = f"policy_v{next_ver}.py"
             shutil.copy2(sandbox.out_dir / "policy_next.py", ws_dir / program_name)
             shutil.copy2(sandbox.out_dir / "policy_next.py", next_round_dir / program_name)
 
@@ -390,6 +412,8 @@ def cmd_run_round(
 
     if status == "completed":
         raise RuntimeError(f"round_{round_num:02d} is already completed; refusing to overwrite frozen round.")
+    if status in ("awaiting_human_start", "running"):
+        raise RuntimeError(f"round_{round_num:02d} is already active ({status}); collect or check status instead of relaunching.")
     if status in ("ready_aborted", "infra_error"):
         if not retry:
             raise RuntimeError(

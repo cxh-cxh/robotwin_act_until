@@ -165,14 +165,14 @@ def test_ssh_transport_launch_uploads_only_policy_verifies_sha256_and_polls_read
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         if "8765" in cmd:
             return subprocess.CompletedProcess(argv, 0, stdout="OK", stderr="")
-        if "tmux has-session" in cmd:
+        if "pgrep" in cmd:
             return subprocess.CompletedProcess(argv, 0, stdout="FREE", stderr="")
         if "sha256sum" in cmd:
             return subprocess.CompletedProcess(argv, 0, stdout=f"{expected_sha}  policy_v1.py\n", stderr="")
         if "tmux new-session" in cmd:
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
         if "pilot_logs" in cmd:
-            return subprocess.CompletedProcess(argv, 0, stdout="[runner] READY exp_id=exp1\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="ALIVE=1\n[runner] READY exp_id=exp1\n", stderr="")
         return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
     transport = SSHTransport(repo, RemoteHostConfig(), runner=_fake_run, ready_poll_timeout_s=1.0, ready_poll_interval_s=0.01)
@@ -267,3 +267,146 @@ def test_sync_project_allowlist_excludes_and_frozen_policy_sha_conflict(tmp_path
 
     sync_project(repo, RemoteHostConfig(), direction="pull", scope="iterations", force=True, runner=_fake_pull)
     assert (repo / "iterations" / "t" / "round_01" / "policy_v1.py").read_text(encoding="utf-8") == "# DIFFERENT FROZEN POLICY\n"
+
+
+def test_check_perceive_server_accepts_http_501(tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    def _raise_501(*args, **kwargs):
+        raise urllib.error.HTTPError("http://127.0.0.1:8765/detect", 501, "Unsupported method ('GET')", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise_501)
+    assert LocalTransport(tmp_path).check_perceive_server() is True
+
+    seen = {}
+
+    def _fake_ssh(argv, **kwargs):
+        seen["cmd"] = argv[-1]
+        return subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr="")
+
+    assert SSHTransport(tmp_path, RemoteHostConfig(), runner=_fake_ssh).check_perceive_server() is True
+    assert "501" in seen["cmd"]
+
+
+def test_extract_tar_bytes_rejects_dotdot_traversal_not_stripped_by_lstrip(tmp_path):
+    from harness.iter_transport import _extract_tar_bytes
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        data = b"pwned"
+        ti = tarfile.TarInfo(name="../../etc/passwd")
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+    with pytest.raises(RuntimeError, match="Unsafe path"):
+        _extract_tar_bytes(buf.getvalue(), tmp_path)
+
+
+def test_sync_project_push_blocks_frozen_policy_sha_conflict(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "iterations" / "t" / "round_01").mkdir(parents=True)
+    (repo / "iterations" / "t" / "round_01" / "policy_v1.py").write_text("# local\n", encoding="utf-8")
+
+    def _fake_ssh(argv, **kwargs):
+        cmd = argv[-1]
+        if "sha256sum" in cmd:
+            return subprocess.CompletedProcess(argv, 0, stdout="deadbeef  iterations/t/round_01/policy_v1.py\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout=b"", stderr=b"")
+
+    with pytest.raises(RuntimeError, match="SHA-256|frozen"):
+        sync_project(repo, RemoteHostConfig(), direction="push", scope="iterations", force=False, runner=_fake_ssh)
+
+
+def test_ssh_transport_launch_fails_if_tmux_dies_before_ready_and_returns_running_on_timeout(tmp_path):
+    repo = tmp_path / "repo"
+    policy = repo / "agent_workspace" / "place_empty_cup" / "policy_v1.py"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("# p1\n", encoding="utf-8")
+    expected_sha = sha256_file(policy)
+
+    def _make_runner(tmux_alive_during_poll: bool):
+        launched = {"done": False}
+
+        def _run(argv, **kwargs):
+            cmd = argv[-1]
+            if argv[0] == "scp":
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            if "8765" in cmd:
+                return subprocess.CompletedProcess(argv, 0, stdout="OK", stderr="")
+            if "pgrep" in cmd:
+                return subprocess.CompletedProcess(argv, 0, stdout="FREE", stderr="")
+            if "sha256sum" in cmd:
+                return subprocess.CompletedProcess(argv, 0, stdout=f"{expected_sha}  policy_v1.py\n", stderr="")
+            if "tmux new-session" in cmd:
+                launched["done"] = True
+                return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            if "pilot_logs" in cmd:
+                alive_str = "ALIVE=1" if tmux_alive_during_poll else "ALIVE=0"
+                return subprocess.CompletedProcess(argv, 0, stdout=f"{alive_str}\nstarting...\n", stderr="")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        return _run
+
+    t_dead = SSHTransport(repo, RemoteHostConfig(), runner=_make_runner(False), ready_poll_timeout_s=0.2, ready_poll_interval_s=0.01)
+    with pytest.raises(RuntimeError, match="exited|died|READY"):
+        t_dead.launch_round(
+            task="place_empty_cup",
+            policy_rel="agent_workspace/place_empty_cup/policy_v1.py",
+            monitor="configs/monitor_human_head_only.yaml",
+            perceive="configs/perceive_vision.yaml",
+            seed=1,
+            exp_id="exp_dead",
+        )
+
+    t_slow = SSHTransport(repo, RemoteHostConfig(), runner=_make_runner(True), ready_poll_timeout_s=0.05, ready_poll_interval_s=0.01)
+    info = t_slow.launch_round(
+        task="place_empty_cup",
+        policy_rel="agent_workspace/place_empty_cup/policy_v1.py",
+        monitor="configs/monitor_human_head_only.yaml",
+        perceive="configs/perceive_vision.yaml",
+        seed=1,
+        exp_id="exp_slow",
+    )
+    assert info["status"] == "running"
+    assert info["ready_confirmed"] is False
+
+
+def test_ssh_transport_check_round_status_raises_on_ssh_error_and_detects_crashed_session(tmp_path):
+    round_meta = {"task": "place_empty_cup", "exp_id": "exp1", "status": "awaiting_human_start", "tmux": "rt_exp1"}
+
+    t_err = SSHTransport(
+        tmp_path,
+        RemoteHostConfig(),
+        runner=lambda argv, **kw: subprocess.CompletedProcess(argv, 255, stdout="", stderr="Connection timed out"),
+    )
+    with pytest.raises(RuntimeError, match="SSH"):
+        t_err.check_round_status(round_meta)
+
+    t_dead = SSHTransport(
+        tmp_path,
+        RemoteHostConfig(),
+        runner=lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="META=0\nTMUX=0\nINIT=0\n", stderr=""),
+    )
+    assert t_dead.check_round_status(round_meta) == "infra_error"
+
+
+def test_local_transport_launch_round_preserves_policy_error_as_completed_uncollected(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    run_dir = repo / "runs" / "place_empty_cup" / "exp_crash"
+    run_dir.mkdir(parents=True)
+
+    def _fake_run(argv, **kwargs):
+        (run_dir / "meta.json").write_text(json.dumps({"episode_status": "policy_error", "error": "ZeroDivisionError"}), encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 1)
+
+    tr = LocalTransport(repo, runner=_fake_run)
+    monkeypatch.setattr(tr, "check_perceive_server", lambda: True)
+    info = tr.launch_round(
+        task="place_empty_cup",
+        policy_rel="agent_workspace/place_empty_cup/policy_v1.py",
+        monitor="configs/monitor_human_head_only.yaml",
+        perceive="configs/perceive_vision.yaml",
+        seed=1,
+        exp_id="exp_crash",
+    )
+    assert info["status"] == "completed_uncollected"

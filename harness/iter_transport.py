@@ -139,8 +139,8 @@ class LocalTransport:
             with urllib.request.urlopen(req, timeout=2.0):
                 return True
         except urllib.error.HTTPError as exc:
-            # 405 Method Not Allowed on GET /detect proves the HTTP server is listening
-            return exc.code in (200, 400, 404, 405)
+            # BaseHTTPRequestHandler without do_GET returns 501; 405/400/404/200 also prove server is listening
+            return exc.code in (200, 400, 404, 405, 501)
         except Exception:
             return False
 
@@ -201,8 +201,9 @@ class LocalTransport:
         ]
         proc = self._runner(argv, cwd=str(self.repo_root), env=env)
         run_dir = self.repo_root / "runs" / task / exp_id
+        has_meta = (run_dir / "meta.json").exists()
         return {
-            "status": "completed_uncollected" if proc.returncode == 0 else "infra_error",
+            "status": "completed_uncollected" if (proc.returncode == 0 or has_meta) else "infra_error",
             "exit_code": int(proc.returncode),
             "source_run": str(run_dir),
         }
@@ -263,14 +264,18 @@ class SSHTransport:
         return self._runner(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
     def check_perceive_server(self) -> bool:
-        cmd = (
-            f"python3 -c \"import urllib.request, urllib.error; "
-            f"url={self.remote.perceive_url!r}; "
-            f"exec('try:\\n urllib.request.urlopen(url, timeout=2)\\n print(\\\"OK\\\")\\n"
-            f"except urllib.error.HTTPError as e:\\n print(\\\"OK\\\" if e.code in (200,400,404,405) else \\\"FAIL\\\")\\n"
-            f"except Exception:\\n print(\\\"FAIL\\\")')\""
+        py = (
+            "import sys, urllib.request, urllib.error\n"
+            "url = sys.argv[1]\n"
+            "try:\n"
+            "    urllib.request.urlopen(url, timeout=2)\n"
+            "    print('OK')\n"
+            "except urllib.error.HTTPError as e:\n"
+            "    print('OK' if e.code in (200, 400, 404, 405, 501) else 'FAIL')\n"
+            "except Exception:\n"
+            "    print('FAIL')\n"
         )
-        proc = self._ssh(cmd)
+        proc = self._ssh(f"python3 -c {shlex.quote(py)} {shlex.quote(self.remote.perceive_url)}")
         return proc.returncode == 0 and "OK" in (proc.stdout or "")
 
     def ensure_workspace(self, task: str, seed: int = 0) -> Path:
@@ -331,7 +336,9 @@ class SSHTransport:
         remote_policy = posixpath.join(self.remote.remote_root, policy_posix)
         remote_dir = posixpath.dirname(remote_policy)
 
-        self._ssh(f"mkdir -p {shlex.quote(remote_dir)} {shlex.quote(posixpath.join(self.remote.remote_root, 'runs/pilot_logs'))}")
+        mkdir_proc = self._ssh(f"mkdir -p {shlex.quote(remote_dir)} {shlex.quote(posixpath.join(self.remote.remote_root, 'runs/pilot_logs'))}")
+        if mkdir_proc.returncode != 0:
+            raise RuntimeError(f"Failed to prepare remote directories: {mkdir_proc.stderr or mkdir_proc.stdout}")
         scp_proc = self._runner(
             ["scp", "-q", str(local_policy), f"{self.remote.host}:{remote_policy}"],
             capture_output=True,
@@ -350,6 +357,7 @@ class SSHTransport:
         log_path = posixpath.join(self.remote.remote_root, "runs", "pilot_logs", f"{exp_id}.log")
         source_run = posixpath.join(self.remote.remote_root, "runs", task, exp_id)
         inner = (
+            f"set -o pipefail && "
             f"cd {shlex.quote(self.remote.remote_root)} && "
             f"source {self.remote.conda_sh} && conda activate {shlex.quote(self.remote.conda_env)} && "
             f"export DISPLAY={shlex.quote(self.remote.display)} ROBOTWIN_VIEWER=0 && "
@@ -362,21 +370,27 @@ class SSHTransport:
         if launch_proc.returncode != 0:
             raise RuntimeError(f"Failed to launch remote tmux session {session!r}: {launch_proc.stderr or launch_proc.stdout}")
 
-        # Poll for [runner] READY marker (or early error)
+        # Poll for [runner] READY marker, tmux exit, or early traceback
         deadline = time.monotonic() + self.ready_poll_timeout_s
         ready_seen = False
+        poll_cmd = (
+            f"tmux has-session -t {shlex.quote(session)} 2>/dev/null && echo ALIVE=1 || echo ALIVE=0; "
+            f"cat {shlex.quote(log_path)} 2>/dev/null || true"
+        )
         while time.monotonic() < deadline:
-            poll = self._ssh(f"cat {shlex.quote(log_path)} 2>/dev/null || true")
+            poll = self._ssh(poll_cmd)
             text = poll.stdout or ""
             if f"[runner] READY exp_id={exp_id}" in text:
                 ready_seen = True
                 break
             if "Traceback (most recent call last):" in text:
                 raise RuntimeError(f"Remote episode failed before READY:\n{text[-1000:]}")
+            if "ALIVE=0" in text.splitlines()[:1]:
+                raise RuntimeError(f"Remote tmux session {session!r} exited before READY:\n{text[-1000:]}")
             time.sleep(self.ready_poll_interval_s)
 
         return {
-            "status": "awaiting_human_start",
+            "status": "awaiting_human_start" if ready_seen else "running",
             "ready_confirmed": ready_seen,
             "tmux": session,
             "log": log_path,
@@ -394,6 +408,8 @@ class SSHTransport:
             f"test -f {shlex.quote(posixpath.join(run_dir, 'initial_frame.png'))} && echo INIT=1 || echo INIT=0"
         )
         proc = self._ssh(cmd)
+        if proc.returncode != 0:
+            raise RuntimeError(f"SSH status check failed on {self.remote.host}: {proc.stderr or proc.stdout}")
         out = proc.stdout or ""
         has_meta = "META=1" in out
         has_tmux = "TMUX=1" in out
@@ -404,7 +420,10 @@ class SSHTransport:
             return "awaiting_human_start"
         if has_tmux:
             return "running"
-        return str(round_meta.get("status", "prepared"))
+        prior = str(round_meta.get("status", "prepared"))
+        if prior in ("awaiting_human_start", "running"):
+            return "infra_error"
+        return prior
 
     def collect_round(self, round_meta: dict[str, Any], round_dir: str | Path) -> dict[str, Any]:
         status = self.check_round_status(round_meta)
@@ -430,8 +449,8 @@ class SSHTransport:
         with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:gz") as tf:
             meta_member = None
             for m in tf.getmembers():
-                clean = m.name.lstrip("./")
-                if clean == "meta.json":
+                clean = _strip_dot_slash(m.name.replace("\\", "/"))
+                if m.isfile() and clean == "meta.json":
                     meta_member = m
                     break
             if meta_member is None:
@@ -496,6 +515,13 @@ def _build_sync_tar_bytes(repo_root: Path, scope: str) -> tuple[bytes, int]:
     return buf.getvalue(), count
 
 
+def _strip_dot_slash(name: str) -> str:
+    clean = name.replace("\\", "/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
+
+
 def _extract_tar_bytes(
     tar_bytes: bytes,
     dest_root: Path,
@@ -509,8 +535,13 @@ def _extract_tar_bytes(
         for member in tf.getmembers():
             if not member.isfile():
                 continue
-            clean = member.name.replace("\\", "/").lstrip("./")
-            if not clean or clean.startswith("/") or ".." in clean.split("/"):
+            clean = _strip_dot_slash(member.name)
+            if (
+                not clean
+                or clean.startswith("/")
+                or ".." in clean.split("/")
+                or re.match(r"^[A-Za-z]:", clean)
+            ):
                 raise RuntimeError(f"Unsafe path in tar archive: {member.name!r}")
             if skip_excluded and _is_excluded_rel(clean):
                 continue
@@ -552,6 +583,36 @@ def sync_project(
     repo = Path(repo_root).resolve()
     if direction == "push":
         tar_bytes, file_count = _build_sync_tar_bytes(repo, scope)
+        if not force and scope in ("iterations", "all"):
+            frozen_local: dict[str, str] = {}
+            with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+                for member in tf.getmembers():
+                    if member.isfile() and _FROZEN_POLICY_RE.match(member.name):
+                        frozen_local[member.name] = _sha256_bytes(tf.extractfile(member).read())
+            if frozen_local:
+                rel_args = " ".join(shlex.quote(p) for p in sorted(frozen_local))
+                check_cmd = (
+                    f"cd {shlex.quote(remote.remote_root)} 2>/dev/null && "
+                    f"for f in {rel_args}; do [ -f \"$f\" ] && sha256sum \"$f\"; done || true"
+                )
+                chk = runner(
+                    ["ssh", "-o", "BatchMode=yes", remote.host, check_cmd],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                if chk.returncode != 0:
+                    raise RuntimeError(f"Failed to check remote frozen policies before push: {chk.stderr}")
+                for line in (chk.stdout or "").splitlines():
+                    parts = line.strip().split(None, 1)
+                    if len(parts) == 2:
+                        r_sha, r_path = parts[0], _strip_dot_slash(parts[1])
+                        if r_path in frozen_local and r_sha != frozen_local[r_path]:
+                            raise RuntimeError(
+                                f"Refusing to overwrite remote frozen policy {r_path} with mismatched SHA-256 "
+                                f"(local={frozen_local[r_path][:12]}, remote={r_sha[:12]}). Re-run with --force to override."
+                            )
         remote_cmd = f"mkdir -p {shlex.quote(remote.remote_root)} && tar -xzf - -C {shlex.quote(remote.remote_root)}"
         proc = runner(
             ["ssh", "-o", "BatchMode=yes", remote.host, remote_cmd],
